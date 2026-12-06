@@ -959,6 +959,11 @@ class OndaTest(unittest.TestCase):
         self.assertEqual(self.now("alice", XC_USERS["alice"])[0], 200)
         self.assertEqual(self.call("GET", s.PATH_HEALTH)[:2], (200, {"status": "ok", "hogar": 1, "version": "dev"}))
 
+    def test_una_extension_no_acepta_rutas_que_no_se_alcanzarian(self) -> None:
+        for path in ("/otra", s.PATH_TIMESHIFT + "x", s.PATH_RECORDING + "x"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                s.Extension(routes={path: lambda *a: None})
+
     def test_una_extension_ajusta_las_medidas_de_los_origenes(self) -> None:
         self.start_app(self.cfg, s.Extension(measured=lambda stats: {} if stats.get("source_fps") == 30 else stats))
         found = {x["id"]: (x["resolution"], x["fps"]) for x in self.sources("alice", XC_USERS["alice"])[1]["sources"]}

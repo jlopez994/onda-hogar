@@ -1323,7 +1323,7 @@ class Handler(BaseHTTPRequestHandler):
                          log_ok=what != "tv")
         elif (decide := self.server.extension.routes.get(path)) is not None and method == "POST":
             srv = self.server
-            self._answer(path.rsplit("/", 1)[-1], lambda ip, raw: decide(srv, ip, raw))
+            self._answer(path.removeprefix("/onda/v1/"), lambda ip, raw: decide(srv, ip, raw))
         elif path in (PATH_HEALTH, PATH_RELEASE, PATH_NOW, PATH_REPORT, PATH_SOURCES, PATH_SOURCE,
                       PATH_SOURCE_FAVORITE, PATH_RECORDINGS, PATH_RECORD, PATH_RECORD_DELETE, PATH_RECORD_STOP, PATH_RECORD_KEEP, *REMOTE_PATHS,
                       *self.server.extension.routes):
@@ -1388,13 +1388,18 @@ class Handler(BaseHTTPRequestHandler):
 @dataclass(frozen=True)
 class Extension:
     """Lo que añade una capa propia que arranca con main(Extension(...)); por defecto, nada (docs/api.md, «Ampliarlo»)."""
-    # Rutas POST que no son de aquí: ruta -> decide(server, ip, cuerpo), con lo que devuelve un decide de Handler._answer.
-    # No pisan las propias: se miran después.
+    # Rutas POST de /onda/v1/ que no son de aquí: ruta -> decide(server, ip, cuerpo), como un decide de Handler._answer.
+    # No pisan las propias (se miran después). Credenciales y límite los pone cada decide, p. ej. con _as_user.
     routes: Mapping[str, Callable[["Server", str, bytes], tuple[int, dict, str, str, str]]] = field(default_factory=dict)
     # Al final de make_server: su estado, o cambiar server.rules antes de que main arranque su hilo.
     setup: Callable[["Server"], None] = lambda server: None
     # Las medidas de Dispatcharr de un origen (stream_stats) antes de enseñarlas en sources.
     measured: Callable[[dict], dict] = lambda stats: stats
+
+    def __post_init__(self) -> None:
+        # Fuera de /onda/v1/ no tendrían CORS, y bajo el diferido o las grabaciones nunca se alcanzarían.
+        if bad := [p for p in self.routes if not p.startswith("/onda/v1/") or p.startswith((PATH_TIMESHIFT, PATH_RECORDING))]:
+            raise ValueError(f"rutas de la extensión no válidas: {bad}")
 
 
 class Server(ThreadingHTTPServer):
