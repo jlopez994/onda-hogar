@@ -111,8 +111,8 @@ una línea por línea y sin contraseñas, para buscarlo por `ref`. No necesita l
 
 ### Lo que no hay
 
-`/onda/v1/activate` y `/onda/v1/eventos` (alta de cuentas y canales de eventos de la versión gestionada) dan
-`404 no_encontrado`: aquí las cuentas se crean en Dispatcharr.
+`/onda/v1/eventos` da `404 no_encontrado`: las apps lo tratan como «no hay canales de eventos». Las cuentas se crean en
+Dispatcharr.
 
 ## Ampliarlo
 

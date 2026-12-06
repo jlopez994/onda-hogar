@@ -933,11 +933,9 @@ class OndaTest(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     s.Config.from_env()
 
-    def test_sin_alta_ni_canales_de_eventos(self) -> None:
-        for path in ("/onda/v1/activate", "/onda/v1/eventos"):
-            with self.subTest(path=path):
-                self.assertEqual(self.call("POST", path, {"username": "alice", "password": XC_USERS["alice"]})[:2],
-                                 (404, {"error": "no_encontrado"}))
+    def test_sin_canales_de_eventos(self) -> None:
+        self.assertEqual(self.call("POST", "/onda/v1/eventos", {"username": "alice", "password": XC_USERS["alice"]})[:2],
+                         (404, {"error": "no_encontrado"}))
 
     def test_una_extension_anade_rutas_post(self) -> None:
         seen = []
