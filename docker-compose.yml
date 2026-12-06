@@ -1,0 +1,50 @@
+# Onda Hogar completo: Dispatcharr, onda-home y el proxy que los sirve en un solo puerto.
+# Si ya tienes Dispatcharr, usa docker-compose.existing.yml.
+services:
+  dispatcharr:
+    image: ghcr.io/dispatcharr/dispatcharr:0.34.1
+    restart: unless-stopped
+    environment:
+      DISPATCHARR_ENV: aio
+      REDIS_HOST: localhost
+      CELERY_BROKER_URL: redis://localhost:6379/0
+      DISPATCHARR_LOG_LEVEL: info
+    volumes:
+      # Datos de Dispatcharr, grabaciones del DVR incluidas.
+      - ${DISPATCHARR_DATA:-dispatcharr_data}:/data
+
+  onda-home:
+    build:
+      context: .
+      args:
+        ONDA_VERSION: ${ONDA_VERSION:-dev}
+    image: onda-home:${ONDA_VERSION:-dev}
+    restart: unless-stopped
+    environment:
+      DISPATCHARR_URL: http://dispatcharr:9191
+      DISPATCHARR_API_KEY: ${DISPATCHARR_API_KEY:-}
+    volumes:
+      - onda_timeshift:/var/onda/timeshift
+      - onda_grabaciones:/var/onda/grabaciones
+    depends_on:
+      - dispatcharr
+
+  proxy:
+    image: caddy:2.10.2-alpine
+    restart: unless-stopped
+    environment:
+      DISPATCHARR_URL: http://dispatcharr:9191
+    ports:
+      - ${ONDA_PORT:-9191}:80
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on:
+      - dispatcharr
+      - onda-home
+
+volumes:
+  dispatcharr_data:
+  onda_timeshift:
+  onda_grabaciones:
+  caddy_data:

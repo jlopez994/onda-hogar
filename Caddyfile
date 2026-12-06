@@ -1,0 +1,9 @@
+# Un solo origen para las apps: la API de Onda en /onda/v1/ y todo lo demás (Xtream, web) a Dispatcharr.
+:80 {
+	handle /onda/v1/* {
+		reverse_proxy onda-home:8080
+	}
+	handle {
+		reverse_proxy {$DISPATCHARR_URL}
+	}
+}

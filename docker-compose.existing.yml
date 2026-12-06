@@ -1,0 +1,38 @@
+# Para quien ya tiene Dispatcharr: solo onda-home y el proxy, que apunta a su Dispatcharr (DISPATCHARR_URL).
+services:
+  onda-home:
+    build:
+      context: .
+      args:
+        ONDA_VERSION: ${ONDA_VERSION:-dev}
+    image: onda-home:${ONDA_VERSION:-dev}
+    restart: unless-stopped
+    environment:
+      DISPATCHARR_URL: ${DISPATCHARR_URL:?pon en .env la URL de tu Dispatcharr}
+      DISPATCHARR_API_KEY: ${DISPATCHARR_API_KEY:-}
+    volumes:
+      - onda_timeshift:/var/onda/timeshift
+      - onda_grabaciones:/var/onda/grabaciones
+    # Un Dispatcharr en este mismo equipo, fuera de Docker: http://host.docker.internal:9191
+    extra_hosts:
+      - host.docker.internal:host-gateway
+
+  proxy:
+    image: caddy:2.10.2-alpine
+    restart: unless-stopped
+    environment:
+      DISPATCHARR_URL: ${DISPATCHARR_URL:?pon en .env la URL de tu Dispatcharr}
+    ports:
+      - ${ONDA_PORT:-9192}:80
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    depends_on:
+      - onda-home
+
+volumes:
+  onda_timeshift:
+  onda_grabaciones:
+  caddy_data:

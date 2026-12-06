@@ -1,0 +1,112 @@
+# Onda Hogar
+
+[Español](#español) · [English](#english)
+
+## Español
+
+Onda Hogar es el servidor que montas tú, en tu casa o en tu VPS (un mini PC, un NAS, una Raspberry…), para que las
+apps de Onda tengan diferido (pausa y retroceso), grabaciones, mando desde el móvil y elegir el origen de cada canal.
+Va junto a [Dispatcharr](https://github.com/Dispatcharr/Dispatcharr): Onda Hogar añade la API `/onda/v1/` y un proxy
+sirve las dos cosas en un solo puerto.
+
+Es software libre con licencia [AGPL-3.0](LICENSE). **No incluye canales ni listas**: el contenido lo pones tú en tu
+Dispatcharr, con fuentes que tengas derecho a usar.
+
+### Montarlo
+
+Hace falta Docker con Compose. Bájate el código, copia la configuración y rellénala:
+
+```bash
+git clone https://github.com/jlopez994/onda-hogar.git
+cd onda-hogar
+cp .env.example .env
+```
+
+**Sin Dispatcharr** (lo monta todo: Dispatcharr, Onda Hogar y el proxy):
+
+```bash
+docker compose up -d
+```
+
+Abre `http://<ip-del-servidor>:9191`, crea el usuario administrador de Dispatcharr, añade tus listas y crea un usuario
+para cada persona (con su contraseña XC en «API & XC»). Después edita tu usuario admin, genera su clave de API en la
+misma pestaña, ponla en `DISPATCHARR_API_KEY` del `.env` y vuelve a lanzar `docker compose up -d`. Sin esa clave solo
+funcionan los canales.
+
+**Si ya tienes Dispatcharr**: pon su dirección en `DISPATCHARR_URL` (por ejemplo `http://192.168.1.10:9191`) y una
+clave de API de un admin en `DISPATCHARR_API_KEY`, y lanza solo Onda Hogar y el proxy:
+
+```bash
+docker compose -f docker-compose.existing.yml up -d
+```
+
+El servidor queda en `http://<ip-del-servidor>:9192` (puerto `ONDA_PORT`).
+
+### Acceder desde fuera de casa
+
+Onda no pone ningún relé ni servidor en medio: el acceso desde fuera lo pones tú. Lo más sencillo es la VPN de tu
+router (WireGuard) o [Tailscale](https://tailscale.com) en el servidor y en tus aparatos. No abras el puerto a
+internet sin https.
+
+### Conectarlo con la app
+
+En el panel de Onda (o en «Mi lista» de la app) añade una lista Xtream con la URL de tu servidor (la del proxy, por
+ejemplo `http://192.168.1.10:9191`) y tu usuario y contraseña XC de Dispatcharr. Los canales funcionan con cualquier
+cuenta; con Onda Plus la app detecta el servidor y activa los extras.
+
+El disco que usan el diferido y la caché de grabaciones, y si lo grabado se borra solo, se ajustan en `.env` (ver
+`.env.example`). La API que usan las apps está en [docs/api.md](docs/api.md).
+
+## English
+
+Onda Hogar is the server you run yourself, at home or on your own VPS (a mini PC, a NAS, a Raspberry Pi…), so the Onda
+apps get timeshift (pause and rewind), recordings, the phone remote and per-channel source selection. It sits next to
+[Dispatcharr](https://github.com/Dispatcharr/Dispatcharr): Onda Hogar adds the `/onda/v1/` API and a proxy serves both on
+a single port.
+
+It is free software under the [AGPL-3.0](LICENSE). **It includes no channels or playlists**: you add the content to your
+own Dispatcharr, from sources you are entitled to use.
+
+### Install
+
+You need Docker with Compose. Get the code, copy the settings and fill them in:
+
+```bash
+git clone https://github.com/jlopez994/onda-hogar.git
+cd onda-hogar
+cp .env.example .env
+```
+
+**Without Dispatcharr** (runs everything: Dispatcharr, Onda Hogar and the proxy):
+
+```bash
+docker compose up -d
+```
+
+Open `http://<server-ip>:9191`, create the Dispatcharr admin user, add your playlists and create a user for each person
+(with an XC password under "API & XC"). Then edit your admin user, generate its API key on that same tab, put it in
+`DISPATCHARR_API_KEY` in `.env` and run `docker compose up -d` again. Without that key only the channels work.
+
+**If you already run Dispatcharr**: set its address in `DISPATCHARR_URL` (for example `http://192.168.1.10:9191`) and
+an admin API key in `DISPATCHARR_API_KEY`, then start only Onda Hogar and the proxy:
+
+```bash
+docker compose -f docker-compose.existing.yml up -d
+```
+
+The server is then at `http://<server-ip>:9192` (`ONDA_PORT`).
+
+### Access from outside your home
+
+Onda runs no relay or server in between: remote access is up to you. The simplest options are your router's VPN
+(WireGuard) or [Tailscale](https://tailscale.com) on the server and your devices. Do not expose the port to the
+internet without https.
+
+### Connect it to the app
+
+In the Onda panel (or "My list" in the app) add an Xtream playlist with your server's URL (the proxy's, for example
+`http://192.168.1.10:9191`) and your Dispatcharr XC username and password. Channels work with any account; with Onda
+Plus the app detects the server and turns on the extras.
+
+Disk limits for timeshift and the recordings cache, and automatic deletion of recordings, are set in `.env` (see
+`.env.example`). The API the apps use is documented (in Spanish) in [docs/api.md](docs/api.md).

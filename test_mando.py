@@ -1,0 +1,107 @@
+"""Selftest de mando.py: presencia de las teles, órdenes y espera larga.
+
+python test_mando.py        (o pytest test_mando.py)
+"""
+import pathlib
+import sys
+import threading
+import time
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).parent))
+import mando as m  # noqa: E402
+
+STATE = {"channel": 7, "name": "Noticias", "title": None, "paused": False, "behind_s": 0}
+
+
+class Remote(unittest.TestCase):
+    def setUp(self):
+        self.t = [0.0]
+        self.r = m.Remote(clock=lambda: self.t[0])
+
+    def test_ve_las_teles_encendidas_de_cualquier_usuario(self):
+        self.r.report("ana", "lg-1", "Salón", "lg", STATE, 0)
+        self.r.report("bob", "lg-2", None, "lg", STATE, 0)
+        self.assertEqual([(x["device"], x["name"]) for x in self.r.tvs()], [("lg-1", "Salón"), ("lg-2", "lg-2")])
+        self.assertTrue(self.r.order("lg-2", {"action": "stop"}))  # de otro usuario, también
+        self.t[0] = m.ONLINE_S
+        self.assertEqual(self.r.tvs(), [])
+        self.assertFalse(self.r.order("lg-1", {"action": "stop"}))  # apagada
+
+    def test_una_tele_con_dos_usuarios_sale_una_vez(self):
+        self.r.report("ana", "lg-1", "Antes", "lg", STATE, 0)
+        self.t[0] = 5.0
+        self.r.report("bob", "lg-1", "Ahora", "lg", STATE, 0)  # volvió a entrar con otro usuario
+        self.assertEqual([x["name"] for x in self.r.tvs()], ["Ahora"])
+        self.r.order("lg-1", {"action": "stop"})
+        self.assertEqual(self.r.report("bob", "lg-1", None, "lg", STATE, 0), [{"action": "stop"}])
+
+    def test_la_tele_recoge_sus_ordenes_una_vez(self):
+        self.r.report("ana", "lg-1", None, "lg", STATE, 0)
+        self.assertTrue(self.r.order("lg-1", {"action": "tune", "channel": 5}))
+        self.assertEqual(self.r.report("ana", "lg-1", None, "lg", STATE, 0), [{"action": "tune", "channel": 5}])
+        self.assertEqual(self.r.report("ana", "lg-1", None, "lg", STATE, 0), [])
+
+    def test_una_orden_vieja_caduca(self):
+        self.r.report("ana", "lg-1", None, "lg", STATE, 0)
+        self.r.order("lg-1", {"action": "pause"})
+        self.t[0] = m.ORDER_TTL_S
+        self.assertEqual(self.r.report("ana", "lg-1", None, "lg", STATE, 0), [])
+
+    def test_tope_de_teles_por_usuario(self):
+        for i in range(m.MAX_TVS_PER_USER):
+            self.r.report("ana", f"tv-{i}", None, "lg", STATE, 0)
+        with self.assertRaises(m.Invalid):
+            self.r.report("ana", "una-mas", None, "lg", STATE, 0)
+        self.r.report("ana", "tv-0", None, "lg", STATE, 0)  # las suyas siguen
+        self.r.report("bob", "tv-0", None, "lg", STATE, 0)  # y los demás también
+
+    def test_validacion(self):
+        with self.assertRaises(m.Invalid):
+            self.r.report("ana", "lg-1", None, {"x": 1}, STATE, 0)
+        with self.assertRaises(m.Invalid):
+            m.clean_order({"action": "tune", "channel": True})
+        with self.assertRaises(m.Invalid):
+            m.clean_order({"action": "borrar"})
+        with self.assertRaises(m.Invalid):
+            m.clean_state({**STATE, "behind_s": -1})
+        self.assertEqual(m.clean_order({"action": "seek", "seconds": -10, "channel": 3}), {"action": "seek", "seconds": -10})
+        self.assertEqual(m.clean_state({**STATE, "name": "A\nB", "extra": 1})["name"], "AB")
+        self.assertEqual(m.clean_order({"action": "source", "channel": 7, "delta": 1}), {"action": "source", "channel": 7})
+        with self.assertRaises(m.Invalid):
+            m.clean_order({"action": "source"})
+        self.assertEqual(m.clean_order({"action": "reload", "channel": 7}), {"action": "reload"})
+        self.assertIsNone(m.clean_state(STATE)["direct"])
+        self.assertIs(m.clean_state({**STATE, "direct": True})["direct"], True)
+        self.assertIsNone(m.clean_state({**STATE, "direct": 1})["direct"])
+
+
+class Wait(unittest.TestCase):
+    def test_la_espera_vuelve_en_cuanto_llega_una_orden(self):
+        r = m.Remote()
+        r.report("ana", "lg-1", None, "lg", STATE, 0)
+        got = []
+        th = threading.Thread(target=lambda: got.append(r.report("ana", "lg-1", None, "lg", STATE, 5)))
+        th.start()
+        time.sleep(0.1)
+        started = time.monotonic()
+        r.order("lg-1", {"action": "live"})
+        th.join(2)
+        self.assertEqual(got, [[{"action": "live"}]])
+        self.assertLess(time.monotonic() - started, 1)
+
+    def test_una_espera_nueva_suelta_la_anterior(self):
+        r = m.Remote()
+        got = []
+        th = threading.Thread(target=lambda: got.append(r.report("ana", "lg-1", None, "lg", STATE, 5)))
+        th.start()
+        time.sleep(0.1)
+        r.order("lg-1", {"action": "stop"})  # puede recogerla cualquiera de las dos, nunca las dos
+        second = r.report("ana", "lg-1", None, "lg", STATE, 0)
+        th.join(2)
+        self.assertFalse(th.is_alive())
+        self.assertEqual(sorted(map(len, got + [second])), [0, 1])
+
+
+if __name__ == "__main__":
+    unittest.main()

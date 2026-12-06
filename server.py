@@ -1,0 +1,1453 @@
+#!/usr/bin/env python3
+"""Onda Hogar: la API /onda/v1/ de las apps de Onda junto a un Dispatcharr. Rutas y respuestas: docs/api.md.
+
+Solo stdlib. Valida contra player_api.php de Dispatcharr (xc_get_user): usuario inexistente -> 404,
+contraseña mala o sin xc_password -> 401, bien -> 200 con user_info.auth == 1.
+
+ponytail: la IP del límite es el último salto de X-Forwarded-For, el que pone el proxy de delante; publicar el puerto
+de este servicio sin el proxy deja que el cliente la invente.
+"""
+import hashlib
+from datetime import datetime, timedelta, timezone
+import http.client
+import ipaddress
+import math
+import json
+import logging
+import os
+import re
+import secrets
+import socket
+import sys
+import threading
+import time
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections import deque
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import grabaciones
+import mando
+import reglas
+import timeshift
+
+PATH_HEALTH = "/onda/v1/health"
+PATH_RELEASE = "/onda/v1/release"
+PATH_NOW = "/onda/v1/now"
+PATH_REPORT = "/onda/v1/report"
+PATH_SOURCES = "/onda/v1/sources"
+PATH_SOURCE = "/onda/v1/source"
+PATH_SOURCE_FAVORITE = "/onda/v1/source/favorite"
+PATH_TIMESHIFT = "/onda/v1/timeshift/"
+PATH_RECORDINGS = "/onda/v1/recordings"
+PATH_RECORD = "/onda/v1/record"
+PATH_RECORD_DELETE = "/onda/v1/record/delete"
+PATH_RECORD_STOP = "/onda/v1/record/stop"
+PATH_RECORD_KEEP = "/onda/v1/record/keep"
+PATH_RECORDING = "/onda/v1/recording/"
+PATH_REMOTE_TV = "/onda/v1/mando/tele"
+PATH_REMOTE_TVS = "/onda/v1/mando/teles"
+PATH_REMOTE_ORDER = "/onda/v1/mando/orden"
+REMOTE_PATHS = {PATH_REMOTE_TV: "tv", PATH_REMOTE_TVS: "tvs", PATH_REMOTE_ORDER: "order"}
+# El trozo de Dispatcharr (grabación en curso) o el del HLS rehecho de un .mkv.
+REC_SEGMENT_RE = re.compile(r"seg_\d{1,10}\.ts")
+MAX_RECORDING = 6 * 3600
+MAX_TITLE = 200
+STREAM_RE = re.compile(r"(\d{1,10})\.m3u8")
+# El reproductor puede repedir la URL con credenciales en cada refresco de la lista (cada ~2 s).
+GOOD_CREDENTIALS_TTL = 300.0
+# La app de la tele corre en file://: sin esto su fetch no puede leer las respuestas ni mandar JSON o DELETE.
+CORS = (("Access-Control-Allow-Origin", "*"),)
+PREFLIGHT = (("Access-Control-Allow-Methods", "GET, POST, DELETE"), ("Access-Control-Allow-Headers", "Content-Type"))
+# Un usuario ve uno o dos canales a la vez; más es raro y cada uno es otra consulta a Dispatcharr.
+MAX_NOW_CHANNELS = 4
+# Va en rutas (diferido, grabaciones) y en el log: sin '/' ni punto inicial.
+USER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,149}")
+MAX_BODY = 4096
+# Un informe lleva el log de la app: cabe en lo que _read_body lee de todos modos.
+MAX_REPORT_BODY = 65536
+MAX_REPORT_LINES = 1000
+MAX_REPORT_LINE = 2000
+MAX_PASSWORD = 256
+
+log = logging.getLogger("onda-home")
+
+
+@dataclass(frozen=True)
+class Config:
+    dispatcharr_url: str = "http://dispatcharr:9191"
+    # La pone la imagen al construirse; las apps la enseñan en Ajustes.
+    version: str = "dev"
+    port: int = 8080
+    rate_max: int = 5
+    rate_window: float = 60.0
+    # Los fallos de credenciales tardan al menos esto: iguala usuario inexistente y contraseña mala.
+    fail_delay: float = 1.0
+    upstream_timeout: float = 5.0
+    # Clave de API de un admin de Dispatcharr: la sesión HLS es de quien la abrió y solo un admin puede cortar la de otro.
+    api_key: str = ""
+    # release se llama en cada cambio de canal emitiendo: límite propio y holgado (los fallos cuentan en el de contraseñas).
+    release_max: int = 60
+    # now (pantalla de depuración) con su propio contador: si gastara el de release, los cortes al zapear fallarían.
+    now_max: int = 60
+    report_max: int = 6
+    # sources con su cupo, no el de now: la pantalla de depuración consulta now cada pocos segundos.
+    sources_max: int = 60
+    # Cambiar de origen reconecta el canal para todos los que lo ven: pocos por minuto.
+    source_max: int = 10
+    # Plazo total de una petición y conexiones simultáneas: el timeout de socket es por lectura y un goteo lo alarga sin fin.
+    request_deadline: float = 15.0
+    max_connections: int = 64
+    # Diferido: una subcarpeta por sesión, y cada sesión es una conexión al proveedor.
+    timeshift_dir: str = "/var/onda/timeshift"
+    timeshift_max_sessions: int = 4
+    ffmpeg: str = "ffmpeg"
+    # Como la app: salir y volver antes de 5 min sigue donde estaba; mientras, la sesión ocupa una conexión del proveedor.
+    timeshift_idle: float = 300.0
+    # Sin sitio, una sesión que lleva esto sin peticiones (app cerrada a la fuerza, sin red) cede su plaza.
+    timeshift_evict_after: float = 45.0
+    timeshift_wait: float = 15.0
+    timeshift_start_timeout: float = 20.0
+    timeshift_restart_delay: float = 2.0
+    # Tope de disco del diferido: al pasarlo se cierra la sesión que más ocupa.
+    timeshift_max_bytes: int = 4 * 2**30
+    recordings_max: int = 60
+    record_max: int = 20
+    # Caché del HLS rehecho de las grabaciones terminadas: una de 2 h en 1080p son ~5 GB.
+    grabaciones_dir: str = "/var/onda/grabaciones"
+    grabaciones_max_bytes: int = 14 * 2**30
+    # Cada cuánto se borra lo temporal caducado (reglas.py).
+    rules_every: float = 600.0
+    # Lo grabado con un aviso se borra solo estas horas después de acabar su evento.
+    rules_keep_hours: float = 3.0
+    # Lo grabado a mano se borra estos días después de acabar; 0 = nunca.
+    recordings_keep_days: float = 0.0
+    # La tele llama en bucle (espera de remote_wait s) y además en cada cambio; el móvil lista cada pocos segundos.
+    remote_max: int = 240
+    remote_wait: float = 10.0
+
+    @classmethod
+    def from_env(cls) -> "Config":
+        env = os.environ
+        url = env.get("DISPATCHARR_URL", cls.dispatcharr_url)
+        # urllib también abre file:// y otros esquemas: solo http(s) hacia Dispatcharr.
+        if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+            raise SystemExit(f"DISPATCHARR_URL tiene que empezar por http:// o https:// (es {url!r})")
+        return cls(
+            dispatcharr_url=url.rstrip("/"),
+            version=env.get("ONDA_VERSION") or cls.version,
+            port=int(env.get("PORT", cls.port)),
+            rate_max=int(env.get("RATE_MAX", cls.rate_max)),
+            rate_window=float(env.get("RATE_WINDOW", cls.rate_window)),
+            fail_delay=float(env.get("FAIL_DELAY", cls.fail_delay)),
+            upstream_timeout=float(env.get("UPSTREAM_TIMEOUT", cls.upstream_timeout)),
+            api_key=env.get("DISPATCHARR_API_KEY", cls.api_key),
+            release_max=int(env.get("RELEASE_MAX", cls.release_max)),
+            now_max=int(env.get("NOW_MAX", cls.now_max)),
+            report_max=int(env.get("REPORT_MAX", cls.report_max)),
+            sources_max=int(env.get("SOURCES_MAX", cls.sources_max)),
+            source_max=int(env.get("SOURCE_MAX", cls.source_max)),
+            request_deadline=float(env.get("REQUEST_DEADLINE", cls.request_deadline)),
+            max_connections=int(env.get("MAX_CONNECTIONS", cls.max_connections)),
+            timeshift_dir=env.get("TIMESHIFT_DIR", cls.timeshift_dir),
+            timeshift_max_sessions=int(env.get("TIMESHIFT_MAX_SESSIONS", cls.timeshift_max_sessions)),
+            timeshift_idle=float(env.get("TIMESHIFT_IDLE", cls.timeshift_idle)),
+            recordings_max=int(env.get("RECORDINGS_MAX", cls.recordings_max)),
+            record_max=int(env.get("RECORD_MAX", cls.record_max)),
+            grabaciones_dir=env.get("GRABACIONES_DIR", cls.grabaciones_dir),
+            timeshift_max_bytes=_gib(env, "TIMESHIFT_MAX_GB", cls.timeshift_max_bytes),
+            grabaciones_max_bytes=_gib(env, "GRABACIONES_MAX_GB", cls.grabaciones_max_bytes),
+            rules_every=float(env.get("RULES_EVERY", cls.rules_every)),
+            rules_keep_hours=float(env.get("RULES_KEEP_HOURS", cls.rules_keep_hours)),
+            recordings_keep_days=_nonneg(env, "RECORDINGS_KEEP_DAYS", cls.recordings_keep_days),
+            remote_max=int(env.get("REMOTE_MAX", cls.remote_max)),
+            remote_wait=float(env.get("REMOTE_WAIT", cls.remote_wait)),
+        )
+
+
+def _nonneg(env, name: str, default: float) -> float:
+    try:
+        value = float(env.get(name, default))
+    except ValueError:
+        raise SystemExit(f"{name} tiene que ser un número (es {env.get(name)!r})") from None
+    if not value >= 0:  # también NaN
+        raise SystemExit(f"{name} no puede ser negativo (es {env.get(name)!r})")
+    return value
+
+
+def _gib(env, name: str, default: int) -> int:
+    """Un tope de disco en GiB (admite decimales); sin la variable, `default` en bytes."""
+    if name not in env:
+        return default
+    value = _nonneg(env, name, 0)
+    if value <= 0:
+        raise SystemExit(f"{name} tiene que ser mayor que 0")
+    return int(value * 2**30)
+
+
+class UpstreamError(Exception):
+    """No se pudo saber si las credenciales son buenas (Dispatcharr caído o respuesta rara)."""
+
+
+class Rejected(Exception):
+    """Negativa de un endpoint con el usuario ya validado: sale como {"error": error} con ese status."""
+
+    def __init__(self, status: int, error: str) -> None:
+        super().__init__(error)
+        self.status, self.error = status, error
+
+
+class RateLimiter:
+    """Ventana deslizante por clave, en memoria: se pierde al reiniciar."""
+
+    def __init__(self, maximum: int, window: float, clock: Callable[[], float] = time.monotonic) -> None:
+        self._max, self._window, self._clock = maximum, window, clock
+        self._hits: dict[str, deque[float]] = {}
+        self._lock = threading.Lock()
+
+    def undo(self, key: str) -> None:
+        """Devuelve el último intento apuntado con allow (release solo cuenta los fallos)."""
+        with self._lock:
+            hits = self._hits.get(key)
+            if hits:
+                hits.pop()
+
+    def allow(self, key: str) -> bool:
+        now = self._clock()
+        cutoff = now - self._window
+        with self._lock:
+            if len(self._hits) > 1024:
+                self._hits = {k: q for k, q in self._hits.items() if q and q[-1] > cutoff}
+            hits = self._hits.setdefault(key, deque())
+            while hits and hits[0] <= cutoff:
+                hits.popleft()
+            if len(hits) >= self._max:
+                return False
+            hits.append(now)
+            return True
+
+
+class GoodCredentials:
+    """Credenciales que ya aceptó Dispatcharr, durante `ttl` s. Guarda un hash, no la contraseña."""
+
+    def __init__(self, ttl: float, clock: Callable[[], float] = time.monotonic) -> None:
+        self._ttl, self._clock = ttl, clock
+        self._until: dict[tuple[str, bytes], float] = {}
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def _key(username: str, password: str) -> tuple[str, bytes]:
+        return username, hashlib.sha256(password.encode()).digest()
+
+    def ok(self, username: str, password: str) -> bool:
+        with self._lock:
+            return self._until.get(self._key(username, password), 0.0) > self._clock()
+
+    def add(self, username: str, password: str) -> None:
+        now = self._clock()
+        with self._lock:
+            if len(self._until) > 1024:
+                self._until = {k: t for k, t in self._until.items() if t > now}
+            self._until[self._key(username, password)] = now + self._ttl
+
+
+def _player_api(cfg: Config, params: dict, limit: int):
+    """JSON de player_api.php. HTTPError tal cual (401/404 hablan de las credenciales); lo demás, UpstreamError."""
+    req = urllib.request.Request(
+        f"{cfg.dispatcharr_url}/player_api.php?{urllib.parse.urlencode(params)}", headers={"User-Agent": "onda-home"}
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=cfg.upstream_timeout) as resp:
+            return json.loads(resp.read(limit))
+    except urllib.error.HTTPError:
+        raise
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        # Solo la clase: el texto de la excepción podría arrastrar la URL, que lleva la contraseña.
+        raise UpstreamError(type(e).__name__) from None
+
+
+def check_credentials(cfg: Config, username: str, password: str) -> bool:
+    """True/False según Dispatcharr; UpstreamError si no se puede saber."""
+    try:
+        body = _player_api(cfg, {"username": username, "password": password}, 65536)
+    except urllib.error.HTTPError as e:
+        e.close()
+        if e.code in (401, 404):
+            return False
+        raise UpstreamError(f"http {e.code}") from None
+    info = body.get("user_info") if isinstance(body, dict) else None
+    return isinstance(info, dict) and str(info.get("auth")) == "1"
+
+
+def _admin(cfg: Config, method: str, path: str, body: dict | None = None):
+    """JSON de la API de Dispatcharr con la clave de admin; UpstreamError si falla."""
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(
+        f"{cfg.dispatcharr_url}{path}",
+        data=data,
+        method=method,
+        headers={"X-API-Key": cfg.api_key, "Content-Type": "application/json", "User-Agent": "onda-home"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=cfg.upstream_timeout) as resp:
+            return json.loads(resp.read(4 * 1024 * 1024) or b"null")
+    except urllib.error.HTTPError as e:
+        e.close()
+        raise UpstreamError(f"http {e.code} {path.split('?')[0]}") from None
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        raise UpstreamError(type(e).__name__) from None
+
+
+def _user_ids(cfg: Config, usernames: set[str]) -> dict[str, str]:
+    """username -> id de Dispatcharr de los que existan, en una sola pasada (sigue la paginación si la hay)."""
+    found: dict[str, str] = {}
+    path = "/api/accounts/users/"
+    for _ in range(50):
+        page = _admin(cfg, "GET", path)
+        users = page if isinstance(page, list) else page.get("results") if isinstance(page, dict) else None
+        if not isinstance(users, list):
+            raise UpstreamError("usuarios inesperados")
+        for u in users:
+            # Sin id, «None» casaría con los clientes sin user_id.
+            if isinstance(u, dict) and u.get("username") in usernames and u.get("id") is not None:
+                found[str(u["username"])] = str(u.get("id"))
+        nxt = page.get("next") if isinstance(page, dict) else None
+        if len(found) == len(usernames) or not nxt:
+            break
+        path = urllib.parse.urlsplit(nxt)._replace(scheme="", netloc="").geturl()
+    return found
+
+
+def _user_id(cfg: Config, username: str) -> str:
+    """Id de Dispatcharr del usuario."""
+    uid = _user_ids(cfg, {username}).get(username)
+    if uid is None:
+        # Ha pasado player_api, así que existe: no encontrarlo es una respuesta rara de Dispatcharr, no «nada que cortar».
+        raise UpstreamError("usuario no encontrado")
+    return uid
+
+
+def release_hls(cfg: Config, username: str) -> int:
+    """Corta las sesiones HLS del usuario y devuelve cuántas. Credenciales ya validadas.
+
+    shortcut: corta todas las del usuario, no solo la de este móvil (el estado de Dispatcharr no expone el token
+    de cada sesión). Con una cuenta por persona es lo mismo; si alguien emitiera a dos teles a la vez, se cortaría la otra.
+    """
+    uid = _user_id(cfg, username)
+    status = _admin(cfg, "GET", "/proxy/ts/status")
+    channels = status.get("channels") if isinstance(status, dict) else None
+    if not isinstance(channels, list):
+        raise UpstreamError("estado inesperado")
+    released = 0
+    for channel in channels:
+        if not isinstance(channel, dict) or not channel.get("channel_id"):
+            continue
+        cid = urllib.parse.quote(str(channel["channel_id"]), safe="")
+        for client in channel.get("clients") or []:
+            if not (isinstance(client, dict) and str(client.get("user_id")) == uid and client.get("output_format") == "hls"):
+                continue
+            # Una sesión puede cerrarse sola entre leer el estado y cortarla: se sigue con las demás.
+            try:
+                _admin(cfg, "POST", f"/proxy/ts/stop_client/{cid}", {"client_id": client.get("client_id")})
+                released += 1
+            except UpstreamError as e:
+                log.warning("release user=%s stop_client falló: %s", username, e)
+    return released
+
+
+def still_held(status: object, agents: list[str]) -> bool:
+    """¿Dispatcharr cuenta aún esos ffmpeg? El hueco del perfil se libera al parar el canal, un poco después de que el
+    cliente deje de salir: un canal sin clientes también cuenta. Uno que sigue con otros no parará: no se espera."""
+    channels = status.get("channels") if isinstance(status, dict) else None
+    for ch in channels if isinstance(channels, list) else []:
+        if not isinstance(ch, dict) or not ch.get("channel_id"):
+            continue
+        uas = [str(c.get("user_agent")) for c in ch.get("clients") or [] if isinstance(c, dict)]
+        if not uas or any(ua in agents for ua in uas):
+            return True
+    return False
+
+
+def wait_released(cfg: Config, agents: list[str], timeout: float = 2.0, poll: float = 0.1) -> None:
+    """Hasta que Dispatcharr suelte los ffmpeg del diferido ya parados, como mucho `timeout` s; si falla, sigue."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            if not still_held(_admin(cfg, "GET", "/proxy/ts/status"), agents):
+                return
+        except UpstreamError as e:
+            log.warning("timeshift espera conexión: %s", e)
+            return
+        if time.monotonic() + poll > deadline:
+            log.warning("timeshift espera conexión: Dispatcharr aún la cuenta tras %.1fs", timeout)
+            return
+        time.sleep(poll)
+
+
+def _num(value: object) -> float | None:
+    """Dispatcharr da los números unas veces como número y otras como texto ('25.0'). NaN e infinito no son JSON."""
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return None
+    return round(f, 2) if math.isfinite(f) else None
+
+
+def _my_channels(cfg: Config, username: str, others: Sequence[str] = ()) -> dict[str, list[str]]:
+    """uuid -> formatos de salida de los canales donde el usuario (o alguno de `others`) tiene un cliente (también el
+    ffmpeg del diferido). Un `others` que ya no exista en Dispatcharr no aporta canales."""
+    ids = _user_ids(cfg, {username, *others})
+    if username not in ids:
+        raise UpstreamError("usuario no encontrado")
+    uids = set(ids.values())
+    status = _admin(cfg, "GET", "/proxy/ts/status")
+    channels = status.get("channels") if isinstance(status, dict) else None
+    if not isinstance(channels, list):
+        raise UpstreamError("estado inesperado")
+    mine = {}
+    for ch in channels:
+        if not isinstance(ch, dict) or not ch.get("channel_id"):
+            continue
+        outputs = sorted({str(c.get("output_format")) for c in ch.get("clients") or [] if isinstance(c, dict) and str(c.get("user_id")) in uids})
+        if outputs:
+            mine[str(ch["channel_id"])] = outputs
+    return mine
+
+
+def now_info(cfg: Config, username: str, deadline: float | None = None) -> list[dict]:
+    """Canales que está viendo el usuario, con lo que sirve para depurar. Nunca la URL del origen (lleva credenciales).
+
+    `deadline` (time.monotonic): antes de cada consulta por canal se mira si cabe otra; si no, se devuelve lo que haya
+    en vez de dejar que el plazo de la petición corte el socket sin respuesta.
+    """
+    mine = _my_channels(cfg, username)
+    if not mine:
+        return []
+    found = _admin(cfg, "POST", "/api/channels/channels/by-uuids/", {"uuids": list(mine)})
+    by_uuid = {str(c.get("uuid")): c for c in (found if isinstance(found, list) else []) if isinstance(c, dict)}
+    out = []
+    for uuid, outputs in list(mine.items())[:MAX_NOW_CHANNELS]:
+        if deadline is not None and time.monotonic() + cfg.upstream_timeout > deadline:
+            log.warning("now user=%s sin tiempo para más canales", username)
+            break
+        try:
+            d = _admin(cfg, "GET", f"/proxy/ts/status/{urllib.parse.quote(uuid, safe='')}")
+        except UpstreamError as e:  # el canal pudo pararse entre las dos lecturas
+            log.warning("now user=%s estado de canal: %s", username, e)
+            continue
+        if not isinstance(d, dict):
+            continue
+        meta = by_uuid.get(uuid, {})
+        # Como texto: Dispatcharr puede dar el id como número en un sitio y como texto en otro.
+        streams = [str(x) for x in meta.get("streams")] if isinstance(meta.get("streams"), list) else []
+        sid = str(d.get("stream_id"))
+        profile = str(d.get("m3u_profile_name") or "")
+        out.append({
+            "channel": meta.get("id"),
+            "name": d.get("channel_name") or meta.get("name"),
+            "provider": profile.removesuffix(" Default") or None,
+            "source": d.get("stream_name"),
+            "source_index": streams.index(sid) + 1 if sid in streams else None,
+            "source_count": len(streams) or None,
+            "resolution": d.get("resolution"),
+            "video_codec": d.get("video_codec"),
+            # 0 fps reales (imagen congelada) es justo lo que hay que ver: solo se cae al nominal si falta el real.
+            "fps": fps if (fps := _num(d.get("actual_fps"))) is not None else _num(d.get("source_fps")),
+            "audio_codec": d.get("audio_codec"),
+            "audio_channels": d.get("audio_channels"),
+            "bitrate_kbps": _num(d.get("avg_bitrate_kbps")),
+            "ffmpeg_speed": _num(d.get("ffmpeg_speed")),
+            "uptime_s": _num(d.get("uptime")),
+            "state": d.get("state"),
+            "outputs": outputs,
+        })
+    return out
+
+
+def _watched_uuid(cfg: Config, username: str, channel: int, others: Sequence[str] = ()) -> str:
+    """uuid del canal si el usuario (o alguno de `others`) lo está viendo ahora; si no, Rejected 404."""
+    mine = _my_channels(cfg, username, others)
+    found = _admin(cfg, "POST", "/api/channels/channels/by-uuids/", {"uuids": list(mine)}) if mine else []
+    if not isinstance(found, list):
+        raise UpstreamError("canales inesperados")
+    for c in found:
+        if isinstance(c, dict) and str(c.get("id")) == str(channel) and str(c.get("uuid")) in mine:
+            return str(c["uuid"])
+    raise Rejected(404, "no_lo_estas_viendo")
+
+
+def _has_room(account: dict) -> bool:
+    """Algún perfil activo de la cuenta con conexiones libres (max_streams 0 = sin límite)."""
+    return bool(account.get("is_active", True)) and any(
+        isinstance(p, dict) and p.get("is_active", True)
+        and (not (limit := _num(p.get("max_streams"))) or (_num(p.get("current_viewers")) or 0) < limit)
+        for p in account.get("profiles") or []
+    )
+
+
+# Ajuste propio de Dispatcharr con el origen favorito de cada canal: este servicio no tiene disco y el sync diario del
+# lineup, si lo hay, lo lee para dejarlo primero.
+FAVORITES_KEY = "onda_favoritos"
+_favorites_lock = threading.Lock()
+
+
+def _favorites(cfg: Config) -> tuple[dict | None, dict[int, int]]:
+    """El ajuste de los favoritos y su contenido, {canal: origen}."""
+    found = _admin(cfg, "GET", "/api/core/settings/")
+    if not isinstance(found, list):
+        raise UpstreamError("ajustes inesperados")
+    cur = next((x for x in found if isinstance(x, dict) and x.get("key") == FAVORITES_KEY), None)
+    value = (cur or {}).get("value")
+    chans = value.get("canales") if isinstance(value, dict) else None
+    if not isinstance(chans, dict):
+        return cur, {}
+    return cur, {int(k): v for k, v in chans.items() if str(k).isdigit() and type(v) is int}
+
+
+def _put_favorites(cfg: Config, cur: dict | None, favs: dict[int, int]) -> None:
+    value = {"canales": {str(k): v for k, v in sorted(favs.items())}}
+    if cur is None:
+        _admin(cfg, "POST", "/api/core/settings/", {"key": FAVORITES_KEY, "name": "Onda: origen favorito de cada canal", "value": value})
+    else:
+        _admin(cfg, "PATCH", f"/api/core/settings/{cur['id']}/", {"value": value})
+
+
+def favorite_first(streams: list, favorite: int) -> list[int] | None:
+    """Orden del canal con `favorite` primero (la carta y lo demás, tal cual); None si ya lo está o no es del canal."""
+    if any(type(x) is not int for x in streams):
+        raise UpstreamError("canal inesperado")
+    if favorite not in streams or streams[0] == favorite:
+        return None
+    return [favorite] + [x for x in streams if x != favorite]
+
+
+def channel_sources(cfg: Config, uuid: str, channel: int, favorite: int | None = None) -> list[dict]:
+    """Orígenes del canal en su orden de failover, sin la carta ni los caducados. Nunca la URL (lleva credenciales)."""
+    detail = _admin(cfg, "GET", f"/proxy/ts/status/{urllib.parse.quote(uuid, safe='')}")
+    streams = _admin(cfg, "GET", f"/api/channels/channels/{channel}/streams/")
+    accounts = _admin(cfg, "GET", "/api/m3u/accounts/")
+    if not (isinstance(detail, dict) and isinstance(streams, list) and isinstance(accounts, list)):
+        raise UpstreamError("orígenes inesperados")
+    streams = [x for x in streams if isinstance(x, dict)]
+    by_id = {str(a.get("id")): a for a in accounts if isinstance(a, dict)}
+    current = str(detail.get("stream_id"))
+    # Cambiar dentro del proveedor que ya usa el canal reaprovecha su conexión: ese nunca está ocupado.
+    in_use = next((str(x.get("m3u_account")) for x in streams if str(x.get("id")) == current), None)
+    out = []
+    for x in streams:
+        # Un stream custom (una carta de «no disponible», por ejemplo) no es un origen de proveedor que elegir.
+        if x.get("is_stale") or x.get("is_custom"):
+            continue
+        acc_id = str(x.get("m3u_account"))
+        account = by_id.get(acc_id)
+        stats = x.get("stream_stats") if isinstance(x.get("stream_stats"), dict) else {}
+        out.append({
+            "id": x.get("id"),
+            # Los nombres traen superíndices (ᴿᴬᵂ, ᴴᴰ) y espacios dobles.
+            "name": " ".join(unicodedata.normalize("NFKC", str(x.get("name") or "")).split()),
+            "provider": account.get("name") if account else None,
+            "resolution": stats.get("resolution") or None,
+            "fps": _num(stats.get("source_fps")),
+            "current": str(x.get("id")) == current,
+            "busy": account is not None and acc_id != in_use and not _has_room(account),
+            "favorite": str(x.get("id")) == str(favorite),
+        })
+    return out
+
+
+def _ids(raw: bytes, *keys: str) -> list[int | None]:
+    """Enteros positivos del cuerpo, o None si faltan o no lo son; lo demás lo valida parse_request."""
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        data = None
+    values = [data.get(k) if isinstance(data, dict) else None for k in keys]
+    return [v if type(v) is int and 0 < v < 2**31 else None for v in values]  # type(): fuera los bool
+
+
+def _as_user(
+    cfg: Config, limiter: RateLimiter, side_limiter: RateLimiter, ip: str, raw: bytes,
+    act: Callable[[Config, str], tuple], admin: bool = True,
+) -> tuple[int, dict, str, str, str]:
+    """Valida usuario y contraseña XC y ejecuta `act` como ese usuario: (payload, resultado) o con un status distinto de 200."""
+    parsed = parse_request(raw)
+    username, device = (parsed[0], parsed[2]) if parsed else ("-", "-")
+    if not side_limiter.allow(ip):
+        return 429, {"error": "demasiados_intentos"}, "rate_limited", username, device
+    if parsed is None:
+        return 400, {"error": "peticion_invalida"}, "bad_request", username, device
+    if admin and not cfg.api_key:
+        return 503, {"error": "no_configurado"}, "no_api_key", username, device
+    # El intento se reserva en el límite de contraseñas antes de validar (atómico, bajo su lock) y se devuelve si la
+    # contraseña es buena: en paralelo tampoco pasan más de rate_max contraseñas por ventana.
+    if not limiter.allow(ip):
+        return 429, {"error": "demasiados_intentos"}, "rate_limited", username, device
+    try:
+        valid = check_credentials(cfg, username, parsed[1])
+    except UpstreamError as e:
+        limiter.undo(ip)
+        return 502, {"error": "dispatcharr_no_disponible"}, f"upstream_error({e})", username, device
+    if not valid:
+        return 401, {"error": "credenciales_invalidas"}, "bad_credentials", username, device
+    limiter.undo(ip)
+    try:
+        payload, result, *status = act(cfg, username)
+    except (UpstreamError, reglas.Upstream) as e:  # reglas.py tiene el suyo: es el mismo Dispatcharr
+        return 502, {"error": "dispatcharr_no_disponible"}, f"upstream_error({e})", username, device
+    except Rejected as e:
+        return e.status, {"error": e.error}, e.error, username, device
+    return (status[0] if status else 200), payload, result, username, device
+
+
+def now(cfg: Config, limiter: RateLimiter, side_limiter: RateLimiter, ip: str, raw: bytes) -> tuple[int, dict, str, str, str]:
+    deadline = time.monotonic() + cfg.request_deadline - 1
+
+    def act(c: Config, user: str) -> tuple[dict, str]:
+        chans = now_info(c, user, deadline)
+        return {"channels": chans}, f"ok({len(chans)})"
+    return _as_user(cfg, limiter, side_limiter, ip, raw, act)
+
+
+def sources(
+    cfg: Config, limiter: RateLimiter, sources_limiter: RateLimiter, ip: str, raw: bytes, tv_users: Callable[[], set[str]] = set,
+) -> tuple[int, dict, str, str, str]:
+    """Orígenes de un canal que ve el usuario o una tele del mando (de cualquier usuario: el móvil la maneja)."""
+    (channel,) = _ids(raw, "channel")
+
+    def act(c: Config, user: str) -> tuple[dict, str]:
+        if channel is None:
+            raise Rejected(400, "peticion_invalida")
+        uuid = _watched_uuid(c, user, channel, sorted(tv_users()))
+        try:
+            favorite = _favorites(c)[1].get(channel)
+        except UpstreamError as e:  # sin la marca, la lista sigue valiendo para cambiar de origen
+            log.warning("sources: favoritos ilegibles (%s)", e)
+            favorite = None
+        found = channel_sources(c, uuid, channel, favorite)
+        return {"channel": channel, "sources": found}, f"ok({len(found)})"
+    status, payload, result, user, device = _as_user(cfg, limiter, sources_limiter, ip, raw, act)
+    return status, payload, f"{result} canal={channel or '-'}", user, device
+
+
+def source(
+    cfg: Config, limiter: RateLimiter, source_limiter: RateLimiter, ip: str, raw: bytes, tv_users: Callable[[], set[str]] = set,
+) -> tuple[int, dict, str, str, str]:
+    """Cambia en caliente el origen del canal, para todos los que lo ven."""
+    channel, wanted = _ids(raw, "channel", "source")
+    deadline = time.monotonic() + cfg.request_deadline - 1
+
+    def act(c: Config, user: str) -> tuple[dict, str]:
+        if channel is None or wanted is None:
+            raise Rejected(400, "peticion_invalida")
+        uuid = _watched_uuid(c, user, channel, sorted(tv_users()))
+        pick = next((x for x in channel_sources(c, uuid, channel) if str(x["id"]) == str(wanted)), None)
+        if pick is None:
+            raise Rejected(409, "origen_no_valido")
+        if pick["busy"]:
+            raise Rejected(409, "ocupado")
+        if pick["current"]:  # volver a pedirlo reconectaría el canal para nada
+            return {"ok": True, "source": wanted}, "ok(ya_era_el_actual)"
+        # Cambiar sin tiempo para contestar dejaría a la app sin saber si se hizo.
+        if time.monotonic() + c.upstream_timeout > deadline:
+            raise UpstreamError("sin tiempo")
+        try:
+            _admin(c, "POST", f"/proxy/ts/change_stream/{urllib.parse.quote(uuid, safe='')}", {"stream_id": wanted})
+        except UpstreamError as e:
+            # Dispatcharr da 404 si al ir a cambiar ya no queda perfil libre: el hueco se ocupó tras mirarlo.
+            if str(e).startswith("http 404 "):
+                raise Rejected(409, "ocupado") from None
+            raise
+        return {"ok": True, "source": wanted}, "ok"
+    status, payload, result, user, device = _as_user(cfg, limiter, source_limiter, ip, raw, act)
+    return status, payload, f"{result} canal={channel or '-'} origen={wanted or '-'}", user, device
+
+
+def _flag(raw: bytes, key: str) -> bool | None:
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    value = data.get(key) if isinstance(data, dict) else None
+    return value if type(value) is bool else None
+
+
+def source_favorite(
+    cfg: Config, limiter: RateLimiter, source_limiter: RateLimiter, ip: str, raw: bytes, tv_users: Callable[[], set[str]] = set,
+) -> tuple[int, dict, str, str, str]:
+    """Marca o quita el origen favorito del canal, para toda la casa; al marcarlo pasa a ser el primero de su orden."""
+    channel, wanted = _ids(raw, "channel", "source")
+    mark = _flag(raw, "favorite")
+
+    def act(c: Config, user: str) -> tuple[dict, str]:
+        if channel is None or wanted is None or mark is None:
+            raise Rejected(400, "peticion_invalida")
+        _watched_uuid(c, user, channel, sorted(tv_users()))
+        streams = _admin(c, "GET", f"/api/channels/channels/{channel}/streams/")
+        if not isinstance(streams, list):
+            raise UpstreamError("orígenes inesperados")
+        if not any(isinstance(x, dict) and str(x.get("id")) == str(wanted) and not x.get("is_stale") and not x.get("is_custom")
+                   for x in streams):
+            raise Rejected(409, "origen_no_valido")
+        with _favorites_lock:
+            # Un ajuste ilegible falla antes de tocar el canal; si falla al guardarlo, el canal vuelve a su orden.
+            cur, favs = _favorites(c)
+            if mark:
+                new = {**favs, channel: wanted}
+            else:  # quitar otro que no es el favorito no toca el que hay
+                new = {k: v for k, v in favs.items() if not (k == channel and v == wanted)}
+            first = order = None
+            if mark:
+                ch = _admin(c, "GET", f"/api/channels/channels/{channel}/")
+                order = ch.get("streams") if isinstance(ch, dict) else None
+                if not isinstance(order, list):
+                    raise UpstreamError("canal inesperado")
+                if (first := favorite_first(order, wanted)) is not None:
+                    _admin(c, "PATCH", f"/api/channels/channels/{channel}/", {"streams": first})
+            if new != favs:
+                try:
+                    _put_favorites(c, cur, new)
+                except UpstreamError:
+                    if first is not None:
+                        try:
+                            _admin(c, "PATCH", f"/api/channels/channels/{channel}/", {"streams": order})
+                        except UpstreamError as e:
+                            log.warning("source_favorite: canal %s sin su orden anterior (%s)", channel, e)
+                    raise
+        return {"ok": True, "source": wanted, "favorite": mark}, "ok"
+    status, payload, result, user, device = _as_user(cfg, limiter, source_limiter, ip, raw, act)
+    return status, payload, f"{result} canal={channel or '-'} origen={wanted or '-'} favorito={mark}", user, device
+
+
+def release(cfg: Config, limiter: RateLimiter, release_limiter: RateLimiter, ip: str, raw: bytes) -> tuple[int, dict, str, str, str]:
+    """Un fallo de contraseña cuenta en el límite de contraseñas: release no abre otra vía para adivinarla."""
+    def act(c: Config, user: str) -> tuple[dict, str]:
+        n = release_hls(c, user)
+        return {"released": n}, f"ok({n})"
+    return _as_user(cfg, limiter, release_limiter, ip, raw, act)
+
+
+def report(cfg: Config, limiter: RateLimiter, report_limiter: RateLimiter, ip: str, raw: bytes) -> tuple[int, dict, str, str, str]:
+    """Informe de la app (resumen, último cierre y su log) al log del servicio, una línea por línea: se busca por la ref."""
+    def act(c: Config, user: str) -> tuple[dict, str]:
+        data = json.loads(raw)  # ya validado por parse_request
+        password = data["password"]
+        ref = secrets.token_hex(4)
+        log.info("report ref=%s user=%s version=%s", ref, user, json.dumps(_printable(str(data.get("version", "-")))[:32]))
+        for part in ("summary", "crash", "log"):
+            text = data.get(part)
+            if isinstance(text, str):
+                for line in text.splitlines()[-MAX_REPORT_LINES:]:
+                    log.info("report ref=%s %s| %s", ref, part, _redact(_printable(line), password)[:MAX_REPORT_LINE])
+        return {"ref": ref}, f"ok(ref={ref})"
+    return _as_user(cfg, limiter, report_limiter, ip, raw, act, admin=False)
+
+
+def remote(
+    cfg: Config, limiter: RateLimiter, remote_limiter: RateLimiter, good: GoodCredentials, ip: str, raw: bytes,
+    remote_: "mando.Remote", what: str,
+) -> tuple[int, dict, str, str, str]:
+    """Mando: la tele cuenta lo que tiene puesto y recoge órdenes (`tv`), el móvil lista teles (`tvs`) o manda una (`order`).
+
+    Llama en bucle: las credenciales se comprueban una vez cada GOOD_CREDENTIALS_TTL, como las URL de reproducción."""
+    parsed = parse_request(raw)
+    username, device = (parsed[0], parsed[2]) if parsed else ("-", "-")
+    # Por usuario además de por IP: detrás de un NAT todas las teles y móviles llegan con la misma.
+    if not remote_limiter.allow(f"{ip}|{username}"):
+        return 429, {"error": "demasiados_intentos"}, "rate_limited", username, device
+    if parsed is None:
+        return 400, {"error": "peticion_invalida"}, "bad_request", username, device
+    denied = _url_credentials(cfg, limiter, good, ip, parsed[0], parsed[1])
+    if denied:
+        return (*denied, username, device)
+    data = json.loads(raw)
+    try:
+        if what == "tv":
+            wait = cfg.remote_wait if data.get("wait") is True else 0.0
+            orders = remote_.report(username, device, mando._text(data.get("name"), 60), data.get("kind"), mando.clean_state(data.get("state")), wait)
+            return 200, {"orders": orders}, f"ok({len(orders)})", username, device
+        if what == "tvs":
+            tvs = remote_.tvs()
+            return 200, {"teles": tvs}, f"ok({len(tvs)})", username, device
+        target = data.get("tele")
+        if not isinstance(target, str) or not target:
+            raise mando.Invalid("tele")
+        order = mando.clean_order(data)
+        if not remote_.order(target, order):
+            return 404, {"error": "tele_no_conectada"}, "tv_offline", username, device
+        return 200, {"ok": True}, f"ok({order['action']})", username, device
+    except mando.Invalid as e:
+        return 400, {"error": "peticion_invalida"}, f"bad_request({e})", username, device
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args: object, **kwargs: object) -> None:
+        return None  # sale como HTTPError: seguirla bajaría el .mkv entero
+
+
+_NO_REDIRECT = urllib.request.build_opener(_NoRedirect)
+_RECORD_LOCK = threading.Lock()
+
+
+def _admin_bytes(cfg: Config, path: str, limit: int = 64 * 2**20) -> bytes | None:
+    """Lista o trozo HLS de una grabación con la clave de admin; None si ya no está (404, o redirige al .mkv)."""
+    req = urllib.request.Request(f"{cfg.dispatcharr_url}{path}", headers={"X-API-Key": cfg.api_key, "User-Agent": "onda-home"})
+    try:
+        with _NO_REDIRECT.open(req, timeout=cfg.upstream_timeout) as resp:
+            return resp.read(limit)
+    except urllib.error.HTTPError as e:
+        e.close()
+        if e.code in (302, 404):
+            return None
+        raise UpstreamError(f"http {e.code} {path}") from None
+    except (OSError, http.client.HTTPException) as e:
+        raise UpstreamError(type(e).__name__) from None
+
+
+def hls_list(cfg: Config, rid: int) -> bytes | None:
+    """La lista HLS de Dispatcharr de una grabación con HLS, con los trozos relativos (seg_N.ts); None si ya no lo tiene."""
+    data = _admin_bytes(cfg, f"/api/channels/recordings/{rid}/hls/{timeshift.PLAYLIST}", 4 * 2**20)
+    if data is None:
+        return None
+    # Dispatcharr reescribe los trozos como URL absolutas suyas: aquí van por este servicio.
+    lines = [x if not x.strip() or x.startswith(b"#") else x.strip().split(b"?")[0].rsplit(b"/", 1)[-1] for x in data.splitlines()]
+    return grabaciones.vod(b"\n".join(lines) + b"\n")
+
+
+def _has_segments(cfg: Config, rid: int) -> bool:
+    try:
+        data = hls_list(cfg, rid)
+    except UpstreamError:
+        return False
+    return data is not None and b"#EXTINF" in data
+
+
+def _r(cfg: Config, rec: dict, channel_name: str | None, now: datetime, temp: Callable[[dict], bool]) -> dict | None:
+    """R del contrato; si está grabando, playable cuando ya hay algún trozo. `temp`: si se borrará sola (reglas.Auto.temp)."""
+    r = grabaciones.to_r(rec, channel_name, now)
+    if r is None:
+        return None
+    # `temp`: se borrará sola; las apps ofrecen conservarla.
+    r = {**r, "temp": temp(rec)}
+    return {**r, "playable": _has_segments(cfg, r["id"])} if r["status"] == "recording" and r["playable"] else r
+
+
+def _recordings(cfg: Config) -> list:
+    recs = _admin(cfg, "GET", "/api/channels/recordings/")
+    if not isinstance(recs, list):
+        raise UpstreamError("grabaciones inesperadas")
+    return [x for x in recs if isinstance(x, dict)]
+
+
+def recordings_list(cfg: Config, cache: "grabaciones.Cache", temp: Callable[[dict], bool]) -> list[dict]:
+    chans = _admin(cfg, "GET", "/api/channels/channels/summary/")
+    if not isinstance(chans, list):
+        raise UpstreamError("canales inesperados")
+    names = {c.get("id"): c.get("name") for c in chans if isinstance(c, dict)}
+    now = datetime.now(timezone.utc)
+    recs = _recordings(cfg)
+    out = [r for rec in recs if (r := _r(cfg, rec, names.get(rec.get("channel")), now, temp)) is not None]
+    cache.keep({rec.get("id") for rec in recs})
+    return grabaciones.ordered(out)
+
+
+def recordings(cfg: Config, limiter: RateLimiter, recordings_limiter: RateLimiter, ip: str, raw: bytes, cache: "grabaciones.Cache",
+               auto: "reglas.Auto"):
+    def act(c: Config, user: str) -> tuple[dict, str]:
+        kept = auto.kept()
+        found = recordings_list(c, cache, lambda rec: auto.temp(rec, kept))
+        return {"recordings": found}, f"ok({len(found)})"
+    return _as_user(cfg, limiter, recordings_limiter, ip, raw, act)
+
+
+def _parse_record(raw: bytes) -> tuple[int, datetime, datetime, str] | None:
+    """(canal, inicio, fin, título) del cuerpo de record, o None."""
+    (channel,) = _ids(raw, "channel")
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    if channel is None or not isinstance(data, dict) or not isinstance(data.get("title"), str):
+        return None
+    start, end = grabaciones.parse_time(data.get("start")), grabaciones.parse_time(data.get("end"))
+    # El título acaba de nombre de carpeta en Dispatcharr y en el log: sin caracteres de control.
+    title = _printable(data["title"]).strip()
+    if start is None or end is None or not 0 < len(title) <= MAX_TITLE:
+        return None
+    return channel, start, end, title
+
+
+def _live_name(cfg: Config, username: str, password: str, channel: int) -> str | None:
+    """Nombre del canal si está en la lista Xtream del usuario; None si no existe o no le toca."""
+    try:
+        streams = _player_api(cfg, {"username": username, "password": password, "action": "get_live_streams"}, 16 * 2**20)
+    except urllib.error.HTTPError as e:
+        e.close()
+        raise UpstreamError(f"http {e.code} get_live_streams") from None
+    if not isinstance(streams, list):
+        raise UpstreamError("canales xtream inesperados")
+    return next((str(x.get("name") or "") for x in streams if isinstance(x, dict) and str(x.get("stream_id")) == str(channel)), None)
+
+
+def record(cfg: Config, limiter: RateLimiter, record_limiter: RateLimiter, ip: str, raw: bytes, auto: "reglas.Auto"):
+    """Programa (o empieza ya) la grabación de un programa; idempotente por canal y hora de inicio."""
+    parsed = _parse_record(raw)
+
+    def act(c: Config, user: str) -> tuple:
+        if parsed is None:
+            raise Rejected(400, "peticion_invalida")
+        channel, start, end, title = parsed
+        now = datetime.now(timezone.utc)
+        if end <= start or end <= now or (end - start).total_seconds() > MAX_RECORDING:
+            raise Rejected(400, "peticion_invalida")
+        name = _live_name(c, user, json.loads(raw)["password"], channel)
+        if name is None:
+            raise Rejected(400, "peticion_invalida")
+        # Dos «grabar» seguidos (doble pulsación, dos teles) no pueden crear dos grabaciones.
+        # `temp` (la programa un aviso, no un «Grabar»): se borra sola al poco de acabar el evento.
+        temp = {reglas.TEMP_MARK: True} if json.loads(raw).get("temp") is True else {}
+        with _RECORD_LOCK:
+            same = next((x for x in _recordings(c) if x.get("channel") == channel and grabaciones.program_times(x)[0] == start), None)
+            if same is not None and not temp and reglas.temporary(same):
+                # Un «Grabar» sobre lo que ya grababa un aviso es querer conservarlo: deja de ser temporal.
+                auto.conserve(same["id"])
+            if same is None:
+                window = {"start_time": grabaciones.iso(start), "end_time": grabaciones.iso(end)}
+                # Con `program` Dispatcharr añade sus márgenes y el listado conserva las horas del programa.
+                body = {"channel": channel, **window, "custom_properties": {"program": {"title": title, **window}, **temp}}
+                try:
+                    created = _admin(c, "POST", "/api/channels/recordings/", body)
+                except UpstreamError as e:
+                    if str(e).startswith("http 400 "):
+                        raise Rejected(400, "peticion_invalida") from None
+                    raise
+        rec = same if same is not None else created
+        kept = auto.kept()
+        r = _r(c, rec, name, now, lambda x: auto.temp(x, kept)) if isinstance(rec, dict) else None
+        if r is None:
+            raise UpstreamError("grabación inesperada")
+        return ({"recording": r}, f"ok(ya_existia id={r['id']})") if same is not None else ({"recording": r}, f"ok(id={r['id']})", 201)
+    status, payload, result, user, device = _as_user(cfg, limiter, record_limiter, ip, raw, act)
+    return status, payload, f"{result} canal={parsed[0] if parsed else '-'}", user, device
+
+
+def record_delete(cfg: Config, limiter: RateLimiter, record_limiter: RateLimiter, ip: str, raw: bytes, cache: "grabaciones.Cache"):
+    """Borra registro y fichero; si está grabando, Dispatcharr la para antes."""
+    (rid,) = _ids(raw, "id")
+
+    def act(c: Config, user: str) -> tuple[dict, str]:
+        if rid is None:
+            raise Rejected(400, "peticion_invalida")
+        try:
+            _admin(c, "DELETE", f"/api/channels/recordings/{rid}/")
+        except UpstreamError as e:
+            if str(e).startswith("http 404 "):
+                raise Rejected(404, "no_existe") from None
+            raise
+        cache.drop(rid)
+        return {"deleted": True}, "ok"
+    status, payload, result, user, device = _as_user(cfg, limiter, record_limiter, ip, raw, act)
+    return status, payload, f"{result} id={rid or '-'}", user, device
+
+
+def record_stop(cfg: Config, limiter: RateLimiter, record_limiter: RateLimiter, ip: str, raw: bytes):
+    """Para una grabación en curso y se queda con lo grabado (Dispatcharr lo pasa a .mkv)."""
+    (rid,) = _ids(raw, "id")
+
+    def act(c: Config, user: str) -> tuple[dict, str]:
+        if rid is None:
+            raise Rejected(400, "peticion_invalida")
+        try:
+            rec = _admin(c, "GET", f"/api/channels/recordings/{rid}/")
+            # Una programada no se «para»: no hay nada que guardar y quedaría como fallida; para eso está delete.
+            if not isinstance(rec, dict) or grabaciones.status_of(rec, datetime.now(timezone.utc))[0] != "recording":
+                raise Rejected(409, "no_esta_grabando")
+            _admin(c, "POST", f"/api/channels/recordings/{rid}/stop/", {})
+        except UpstreamError as e:
+            if str(e).startswith("http 404 "):
+                raise Rejected(404, "no_existe") from None
+            if str(e).startswith("http 409 "):
+                raise Rejected(409, "no_esta_grabando") from None
+            raise
+        return {"stopped": True}, "ok"
+    status, payload, result, user, device = _as_user(cfg, limiter, record_limiter, ip, raw, act)
+    return status, payload, f"{result} id={rid or '-'}", user, device
+
+
+def record_keep(cfg: Config, limiter: RateLimiter, record_limiter: RateLimiter, ip: str, raw: bytes, auto: "reglas.Auto"):
+    """Conserva una grabación que se iba a borrar sola (reglas.Auto.temp). En cualquier estado."""
+    (rid,) = _ids(raw, "id")
+
+    def act(c: Config, user: str) -> tuple[dict, str]:
+        if rid is None:
+            raise Rejected(400, "peticion_invalida")
+        if not auto.conserve(rid):
+            raise Rejected(404, "no_existe")
+        return {"kept": True}, "ok"
+    status, payload, result, user, device = _as_user(cfg, limiter, record_limiter, ip, raw, act)
+    return status, payload, f"{result} id={rid or '-'}", user, device
+
+
+# Las URL de Xtream llevan la contraseña: /live/<usuario>/<contraseña>/… o ?password=…
+_XC_SECRET = re.compile(r"(/(?:live|movie|series|timeshift)/[^/\s]+/)[^/\s]+(?=/)|(password=)[^&\s]+")
+
+
+def _redact(text: str, password: str) -> str:
+    """El log lo lee más gente que el usuario: fuera su contraseña y la de cualquier URL de Xtream."""
+    # Una contraseña muy corta taparía medio log; la de las URL la quita el patrón igualmente.
+    plain = text.replace(password, "***") if len(password) >= 4 else text
+    return _XC_SECRET.sub(lambda m: (m.group(1) or m.group(2)) + "***", plain)
+
+
+def _printable(text: str) -> str:
+    """Fuera saltos de línea y caracteres de control: cada línea del informe es una línea del log."""
+    return "".join(ch for ch in text.replace("\t", "  ") if ch.isprintable())
+
+
+def parse_request(raw: bytes) -> tuple[str, str, str] | None:
+    """(username, password, device) o None si el cuerpo no es válido."""
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    username, password, device = data.get("username"), data.get("password"), data.get("device", "-")
+    if not (isinstance(username, str) and USER_RE.fullmatch(username)):
+        return None
+    if not (isinstance(password, str) and 0 < len(password) <= MAX_PASSWORD):
+        return None
+    try:
+        password.encode()  # un sustituto UTF-16 suelto ("\ud800") es str válido en JSON pero no se puede enviar
+    except UnicodeEncodeError:
+        return None
+    if not isinstance(device, str):
+        return None
+    # El device va al log: fuera saltos de línea y demás caracteres de control.
+    device = _printable(device)[:64] or "-"
+    return username, password, device
+
+
+def parse_timeshift(parts: list[str], query: str) -> tuple[str, str, str, int] | None:
+    """(usuario, contraseña, device, stream_id) de {usuario}/{contraseña}/{stream_id}.m3u8?device=…, o None."""
+    m = STREAM_RE.fullmatch(parts[-1]) if len(parts) == 3 else None
+    if m is None:
+        return None
+    try:
+        username, password = (urllib.parse.unquote(x, errors="strict") for x in parts[:2])
+        password.encode()
+    except UnicodeError:
+        return None
+    device = urllib.parse.parse_qs(query).get("device", ["default"])[0]
+    if not (USER_RE.fullmatch(username) and 0 < len(password) <= MAX_PASSWORD and timeshift.DEVICE_RE.fullmatch(device)):
+        return None
+    return username, password, device, int(m.group(1))
+
+
+def timeshift_open(
+    cfg: Config, limiter: RateLimiter, good: GoodCredentials, sessions: "timeshift.Sessions", ip: str, parts: list[str], query: str,
+) -> tuple[int, dict, str, str, str]:
+    """Abre o reutiliza la sesión de diferido; un 302 lleva la lista en payload["location"]."""
+    parsed = parse_timeshift(parts, query)
+    if parsed is None:
+        return 400, {"error": "peticion_invalida"}, "bad_request", "-", "-"
+    username, password, device, stream_id = parsed
+    if (denied := _url_credentials(cfg, limiter, good, ip, username, password)) is not None:
+        return (*denied, username, device)
+    try:
+        token, new = sessions.open(username, password, device, stream_id)
+    except timeshift.Full:
+        return 503, {"error": "sin_sitio"}, "sin_sitio", username, device
+    except timeshift.Superseded:
+        return 409, {"error": "otro_canal"}, "otro_canal", username, device
+    location = f"{PATH_TIMESHIFT}s/{token}/{timeshift.PLAYLIST}"
+    return 302, {"location": location}, "ok(nueva)" if new else "ok(reutilizada)", username, device
+
+
+def _url_credentials(
+    cfg: Config, limiter: RateLimiter, good: GoodCredentials, ip: str, username: str, password: str,
+) -> tuple[int, dict, str] | None:
+    """Credenciales de una URL de reproducción: None si son buenas; si no, (status, payload, resultado)."""
+    if good.ok(username, password):
+        return None
+    # Como release: se reserva el intento y se devuelve si no era un fallo de contraseña.
+    if not limiter.allow(ip):
+        return 429, {"error": "demasiados_intentos"}, "rate_limited"
+    try:
+        valid = check_credentials(cfg, username, password)
+    except UpstreamError as e:
+        limiter.undo(ip)
+        return 502, {"error": "dispatcharr_no_disponible"}, f"upstream_error({e})"
+    if not valid:
+        return 401, {"error": "credenciales_invalidas"}, "bad_credentials"
+    limiter.undo(ip)
+    good.add(username, password)
+    return None
+
+
+def recording_open(
+    cfg: Config, limiter: RateLimiter, good: GoodCredentials, cache: "grabaciones.Cache", ip: str, parts: list[str], query: str,
+) -> tuple[int, dict, str, str, str]:
+    """Token para ver una grabación; un 302 lleva la lista en payload["location"]. Las terminadas se empiezan a trocear ya."""
+    parsed = parse_timeshift(parts, query)
+    if parsed is None:
+        return 400, {"error": "peticion_invalida"}, "bad_request", "-", "-"
+    username, password, _, rid = parsed
+    if not cfg.api_key:
+        return 503, {"error": "no_configurado"}, "no_api_key", username, "-"
+    if (denied := _url_credentials(cfg, limiter, good, ip, username, password)) is not None:
+        return (*denied, username, "-")
+    try:
+        try:
+            rec = _admin(cfg, "GET", f"/api/channels/recordings/{rid}/")
+        except UpstreamError as e:
+            if str(e).startswith("http 404 "):
+                raise Rejected(404, "no_existe") from None
+            raise
+        r = _r(cfg, rec, None, datetime.now(timezone.utc), lambda x: False) if isinstance(rec, dict) else None  # aquí no importa si es temporal
+        if r is None:
+            raise UpstreamError("grabación inesperada")
+        if not r["playable"]:
+            raise Rejected(404, "no_existe")
+        cp = rec.get("custom_properties") or {}
+        if not cp.get("_hls_dir"):
+            cache.prepare(rid, int(_num(cp.get("bytes_written")) or 0))
+    except UpstreamError as e:
+        return 502, {"error": "dispatcharr_no_disponible"}, f"upstream_error({e})", username, "-"
+    except Rejected as e:
+        return e.status, {"error": e.error}, e.error, username, "-"
+    except grabaciones.Full:
+        return 503, {"error": "sin_sitio"}, "sin_sitio", username, "-"
+    location = f"{PATH_RECORDING}s/{cache.open(rid)}/{timeshift.PLAYLIST}"
+    return 302, {"location": location}, f"ok(id={rid} {r['status']})", username, "-"
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "onda-home"
+    sys_version = ""
+    timeout = 10
+
+    def handle(self) -> None:
+        self._timer = None
+        self._arm(self.server.cfg.request_deadline)
+        try:
+            super().handle()
+        finally:
+            self._timer.cancel()
+
+    def _arm(self, seconds: float) -> None:
+        """(Re)inicia el plazo total de la petición."""
+        if self._timer is not None:
+            self._timer.cancel()
+        self._timer = threading.Timer(seconds, self._abort)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def _abort(self) -> None:
+        try:
+            self.connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def log_message(self, *args: object) -> None:
+        """Sin log de acceso: los healthchecks lo llenarían y cada endpoint ya escribe el suyo."""
+
+    def _send(self, status: int, payload: dict, headers: Sequence[tuple[str, str]] = ()) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode()
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            for name, value in (*CORS, *headers):
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # el cliente se fue (o venció request_deadline) antes de leer la respuesta
+
+    def _reply(self, status: int, body: bytes, ctype: str, headers: Sequence[tuple[str, str]] = ()) -> None:
+        """Respuesta que no es JSON (lista, trozo, 204)."""
+        try:
+            self.send_response(status)
+            for name, value in (*CORS, *headers):
+                self.send_header(name, value)
+            if ctype:
+                self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _timeshift(self, method: str, parts: list[str], query: str) -> None:
+        srv, cfg = self.server, self.server.cfg
+        name = parts[2] if len(parts) == 3 else None
+        # Un usuario que se llame «s» sigue pudiendo pedir s/{contraseña}/{stream_id}.m3u8.
+        is_session = len(parts) in (2, 3) and parts[0] == "s" and not STREAM_RE.fullmatch(parts[-1])
+        if not is_session and name is not None and name.endswith(".m3u8"):
+            if method != "GET":
+                return self._send(405, {"error": "metodo_no_permitido"})
+            return self._play_open("timeshift", parts, query)
+        sess = srv.sessions.get(parts[1]) if is_session and timeshift.TOKEN_RE.fullmatch(parts[1]) else None
+        if sess is None:
+            pass
+        elif name is None and method == "DELETE":
+            srv.sessions.close(sess.token, "cliente")
+            return self._reply(204, b"", "")
+        elif name == timeshift.PLAYLIST and method == "GET":
+            self._arm(cfg.timeshift_wait + 5)
+            data = srv.sessions.playlist(sess, cfg.timeshift_wait)
+            if data is None:
+                return self._send(504, {"error": "canal_no_disponible"})
+            return self._reply(200, data, "application/vnd.apple.mpegurl", [("Cache-Control", "no-cache")])
+        elif name is not None and timeshift.SEGMENT_RE.fullmatch(name) and method == "GET":
+            # int(): sin ceros delante ni nada que no sea el número del trozo en la ruta.
+            try:
+                with open(os.path.join(sess.dir, f"{int(name[:-3])}.ts"), "rb") as f:
+                    data = f.read()
+            except OSError:
+                pass
+            else:
+                return self._reply(200, data, "video/mp2t")
+        self._send(404, {"error": "no_encontrado"})
+
+    def _recording(self, method: str, parts: list[str], query: str) -> None:
+        srv, cfg = self.server, self.server.cfg
+        name = parts[-1]
+        is_session = len(parts) == 3 and parts[0] == "s" and not STREAM_RE.fullmatch(name)
+        if not is_session and len(parts) == 3 and name.endswith(".m3u8"):
+            if method != "GET":
+                return self._send(405, {"error": "metodo_no_permitido"})
+            return self._play_open("recording", parts, query)
+        rid = srv.recordings.rec_of(parts[1]) if is_session and method == "GET" and timeshift.TOKEN_RE.fullmatch(parts[1]) else None
+        data = None
+        try:
+            if rid is not None and name == timeshift.PLAYLIST:
+                self._arm(cfg.timeshift_wait + 5)
+                # Mientras Dispatcharr tenga el HLS (grabando, o acabando con alguien viéndolo) se sirve el suyo.
+                data = hls_list(cfg, rid) or srv.recordings.playlist(rid, cfg.timeshift_wait)
+                if data is None:
+                    return self._send(504, {"error": "grabacion_no_disponible"})
+                return self._reply(200, data, "application/vnd.apple.mpegurl", [("Cache-Control", "no-cache")])
+            if rid is not None and REC_SEGMENT_RE.fullmatch(name):
+                data = _admin_bytes(cfg, f"/api/channels/recordings/{rid}/hls/{name}")
+            elif rid is not None and timeshift.SEGMENT_RE.fullmatch(name):
+                data = srv.recordings.segment(rid, name)
+        except UpstreamError as e:
+            log.warning("recording id=%s %s: %s", rid, name, e)
+            return self._send(502, {"error": "dispatcharr_no_disponible"})
+        except grabaciones.Full:
+            return self._send(503, {"error": "sin_sitio"})
+        if data is not None:
+            return self._reply(200, data, "video/mp2t")
+        self._send(404, {"error": "no_encontrado"})
+
+    def _play_open(self, kind: str, parts: list[str], query: str) -> None:
+        started = time.monotonic()
+        srv = self.server
+        ip = self._client_ip()
+        try:
+            if kind == "timeshift":
+                status, payload, result, username, device = timeshift_open(srv.cfg, srv.limiter, srv.good, srv.sessions, ip, parts, query)
+            else:
+                status, payload, result, username, device = recording_open(srv.cfg, srv.limiter, srv.good, srv.recordings, ip, parts, query)
+        except Exception as e:  # noqa: BLE001 - como en _answer
+            status, payload, result = 500, {"error": "error_interno"}, f"internal_error({type(e).__name__})"
+            username, device = "-", "-"
+        # Una sesión reutilizada es el reproductor refrescando la lista: una línea cada 2 s no dice nada.
+        if result != "ok(reutilizada)":
+            log.info("%s ip=%s user=%s device=%s result=%s", kind, ip, username, json.dumps(device), result)
+        if status == 401:
+            time.sleep(max(0.0, srv.cfg.fail_delay - (time.monotonic() - started)))
+        headers = [("Location", payload["location"])] if status == 302 else []
+        if status == 429:
+            headers.append(("Retry-After", str(int(srv.cfg.rate_window))))
+        self._send(status, payload, headers)
+
+    def _route(self, method: str) -> None:
+        url = urllib.parse.urlsplit(self.path)
+        path = url.path
+        if method == "OPTIONS" and path.startswith("/onda/v1/"):
+            self._reply(204, b"", "", PREFLIGHT)
+        elif path.startswith(PATH_TIMESHIFT):
+            self._timeshift(method, path[len(PATH_TIMESHIFT):].split("/"), url.query)
+        elif path.startswith(PATH_RECORDING):
+            self._recording(method, path[len(PATH_RECORDING):].split("/"), url.query)
+        elif path == PATH_HEALTH and method == "GET":
+            # `hogar`: versión del contrato con las apps; solo sube con un cambio que las rompa.
+            self._send(200, {"status": "ok", "hogar": 1, "version": self.server.cfg.version})
+        elif path == PATH_RELEASE and method == "POST":
+            self._release()
+        elif path == PATH_NOW and method == "POST":
+            self._answer("now", lambda ip, raw: now(self.server.cfg, self.server.limiter, self.server.now_limiter, ip, raw))
+        elif path == PATH_REPORT and method == "POST":
+            self._answer(
+                "report", lambda ip, raw: report(self.server.cfg, self.server.limiter, self.server.report_limiter, ip, raw), MAX_REPORT_BODY,
+            )
+        elif path == PATH_SOURCES and method == "POST":
+            self._answer("sources", lambda ip, raw: sources(self.server.cfg, self.server.limiter, self.server.sources_limiter, ip, raw, self.server.remote.users))
+        elif path == PATH_SOURCE and method == "POST":
+            self._answer("source", lambda ip, raw: source(self.server.cfg, self.server.limiter, self.server.source_limiter, ip, raw, self.server.remote.users))
+        elif path == PATH_SOURCE_FAVORITE and method == "POST":
+            srv = self.server
+            self._answer("source_favorite", lambda ip, raw: source_favorite(srv.cfg, srv.limiter, srv.source_limiter, ip, raw, srv.remote.users))
+        elif path == PATH_RECORDINGS and method == "POST":
+            srv = self.server
+            self._answer("recordings", lambda ip, raw: recordings(srv.cfg, srv.limiter, srv.recordings_limiter, ip, raw, srv.recordings, srv.rules))
+        elif path == PATH_RECORD and method == "POST":
+            srv = self.server
+            self._answer("record", lambda ip, raw: record(srv.cfg, srv.limiter, srv.record_limiter, ip, raw, srv.rules))
+        elif path == PATH_RECORD_DELETE and method == "POST":
+            srv = self.server
+            self._answer("record_delete", lambda ip, raw: record_delete(srv.cfg, srv.limiter, srv.record_limiter, ip, raw, srv.recordings))
+        elif path == PATH_RECORD_STOP and method == "POST":
+            srv = self.server
+            self._answer("record_stop", lambda ip, raw: record_stop(srv.cfg, srv.limiter, srv.record_limiter, ip, raw))
+        elif path == PATH_RECORD_KEEP and method == "POST":
+            srv = self.server
+            self._answer("record_keep", lambda ip, raw: record_keep(srv.cfg, srv.limiter, srv.record_limiter, ip, raw, srv.rules))
+        elif path in REMOTE_PATHS and method == "POST":
+            srv = self.server
+            what = REMOTE_PATHS[path]
+            if what == "tv":  # su espera cuenta en el plazo de la petición: se amplía para que quepa
+                self._arm(srv.cfg.request_deadline + srv.cfg.remote_wait)
+            self._answer(f"mando_{what}", lambda ip, raw: remote(srv.cfg, srv.limiter, srv.remote_limiter, srv.good, ip, raw, srv.remote, what),
+                         log_ok=what != "tv")
+        elif path in (PATH_HEALTH, PATH_RELEASE, PATH_NOW, PATH_REPORT, PATH_SOURCES, PATH_SOURCE,
+                      PATH_SOURCE_FAVORITE, PATH_RECORDINGS, PATH_RECORD, PATH_RECORD_DELETE, PATH_RECORD_STOP, PATH_RECORD_KEEP, *REMOTE_PATHS):
+            self._send(405, {"error": "metodo_no_permitido"})
+        else:
+            self._send(404, {"error": "no_encontrado"})
+
+    def do_GET(self) -> None:
+        self._route("GET")
+
+    def do_POST(self) -> None:
+        self._route("POST")
+
+    def do_DELETE(self) -> None:
+        self._route("DELETE")
+
+    def do_OPTIONS(self) -> None:
+        self._route("OPTIONS")
+
+    def _client_ip(self) -> str:
+        """La IP que vio el proxy: el último salto de X-Forwarded-For (los anteriores los pone el cliente)."""
+        last = self.headers.get("X-Forwarded-For", "").split(",")[-1].strip()
+        try:
+            # Sin scope id (fe80::1%eth0): es texto libre del cliente y acabaría tal cual en el log.
+            return str(ipaddress.ip_address(last.partition("%")[0]))
+        except ValueError:
+            return self.client_address[0]
+
+    def _read_body(self, limit: int = MAX_BODY) -> bytes:
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            return b""
+        if length <= 0:
+            return b""
+        # Se lee aunque sobre (hasta 64 KB): cerrar con el cuerpo sin leer manda un RST y el cliente pierde el 400.
+        body = self.rfile.read(min(length, 65536))
+        return body if length <= limit else b""
+
+    def _release(self) -> None:
+        self._answer("release", lambda ip, raw: release(self.server.cfg, self.server.limiter, self.server.release_limiter, ip, raw))
+
+    def _answer(self, name: str, decide: Callable[[str, bytes], tuple[int, dict, str, str, str]], limit: int = MAX_BODY,
+                log_ok: bool = True) -> None:
+        started = time.monotonic()
+        cfg = self.server.cfg
+        ip = self._client_ip()
+        try:
+            status, payload, result, username, device = decide(ip, self._read_body(limit))
+        except Exception as e:  # noqa: BLE001 - toda petición acaba con respuesta y con su línea de log
+            status, payload, result = 500, {"error": "error_interno"}, f"internal_error({type(e).__name__})"
+            username, device = "-", "-"
+        # La tele del mando llama cada 10 s: sus vueltas sin novedad llenarían el log.
+        if log_ok or status != 200 or result != "ok(0)":
+            log.info("%s ip=%s user=%s device=%s result=%s", name, ip, username, json.dumps(device, ensure_ascii=False), result)
+        if status == 401:
+            time.sleep(max(0.0, cfg.fail_delay - (time.monotonic() - started)))
+        headers = [("Retry-After", str(int(cfg.rate_window)))] if status == 429 else []
+        self._send(status, payload, headers)
+
+
+class Server(ThreadingHTTPServer):
+    """ThreadingHTTPServer con tope de conexiones simultáneas: las que sobran se cierran sin atender."""
+
+    def __init__(self, address: tuple[str, int], handler: type[BaseHTTPRequestHandler], max_connections: int) -> None:
+        super().__init__(address, handler)
+        self._slots = threading.BoundedSemaphore(max_connections)
+
+    def process_request(self, request: socket.socket, client_address: tuple) -> None:
+        if not self._slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        super().process_request(request, client_address)
+
+    def process_request_thread(self, request: socket.socket, client_address: tuple) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+    def server_close(self) -> None:
+        # Si falla el bind, TCPServer llama aquí antes de que make_server ponga las sesiones.
+        if sessions := getattr(self, "sessions", None):
+            sessions.close_all("apagado")
+        if cache := getattr(self, "recordings", None):
+            cache.close_all()
+        if auto := getattr(self, "rules", None):
+            auto.close()
+        super().server_close()
+
+
+def make_server(cfg: Config, host: str = "0.0.0.0", limiter: RateLimiter | None = None) -> Server:
+    server = Server((host, cfg.port), Handler, cfg.max_connections)
+    server.cfg = cfg
+    server.limiter = limiter or RateLimiter(cfg.rate_max, cfg.rate_window)
+    server.release_limiter = RateLimiter(cfg.release_max, cfg.rate_window)
+    server.now_limiter = RateLimiter(cfg.now_max, cfg.rate_window)
+    server.report_limiter = RateLimiter(cfg.report_max, cfg.rate_window)
+    server.sources_limiter = RateLimiter(cfg.sources_max, cfg.rate_window)
+    server.source_limiter = RateLimiter(cfg.source_max, cfg.rate_window)
+    server.good = GoodCredentials(GOOD_CREDENTIALS_TTL)
+    server.sessions = timeshift.Sessions(cfg, released=lambda agents: wait_released(cfg, agents))
+    server.recordings_limiter = RateLimiter(cfg.recordings_max, cfg.rate_window)
+    server.record_limiter = RateLimiter(cfg.record_max, cfg.rate_window)
+    server.recordings = grabaciones.Cache(cfg)
+    server.remote_limiter = RateLimiter(cfg.remote_max, cfg.rate_window)
+    server.remote = mando.Remote()
+    server.rules = reglas.Auto(
+        lambda m, p, b=None: _admin(cfg, m, p, b), cfg.rules_every,
+        keep=timedelta(hours=cfg.rules_keep_hours), watching=server.recordings.watching,
+        older=timedelta(days=cfg.recordings_keep_days) if cfg.recordings_keep_days > 0 else None,
+    )
+    return server
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", stream=sys.stdout)
+    cfg = Config.from_env()
+    log.info("onda-home %s escuchando en :%d, dispatcharr=%s", cfg.version, cfg.port, cfg.dispatcharr_url)
+    try:
+        timeshift.clean_dir(cfg.timeshift_dir)
+    except OSError as e:  # sin su carpeta el diferido da 500, pero lo demás sigue
+        log.error("timeshift sin carpeta %s: %s", cfg.timeshift_dir, e)
+    try:
+        timeshift.clean_dir(cfg.grabaciones_dir)  # troceos de antes del reinicio, quizá a medias
+    except OSError as e:
+        log.error("grabaciones sin carpeta %s: %s", cfg.grabaciones_dir, e)
+    server = make_server(cfg)
+    if cfg.api_key:  # sin la clave de admin no hay grabaciones que borrar
+        threading.Thread(target=server.rules.loop, daemon=True).start()
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
