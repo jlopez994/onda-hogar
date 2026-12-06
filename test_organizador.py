@@ -88,6 +88,7 @@ class Base(unittest.TestCase):
         with open(path, "w") as f:
             f.write(rules)
         kwargs = {"clock": clock} if clock else {}
+        self._rules_file = lambda: path
         return org.Organizer(api, self.dir, path, 4, lambda: favorites or {}, **kwargs)
 
 
@@ -152,6 +153,19 @@ class Noche(Base):
         api = FakeApi([ch(1, "Uno", [1])], [s(1, "XX: UNO"), s(2, "XX: UNO", account=2)])
         with self.assertLogs("onda-home", "ERROR"):
             self.make(api, 'grupos = "("\n').nightly()
+        self.assertEqual(api.channels[1]["streams"], [1])
+
+    def test_lo_quitado_a_mano_se_recuerda_aunque_una_noche_falle_la_configuracion(self):
+        api = FakeApi([ch(1, "Uno", [1])], [s(1, "XX: UNO"), s(2, "XX: UNO", account=2)])
+        o = self.make(api, 'grupos = "^XX"\n')
+        o.state["canales"]["1"] = {"uuid": "uuid-1", "propio": False, "vistos": [1, 2], "quitados": []}
+        with open(self._rules_file(), "w") as f:
+            f.write('grupos = "("\n')
+        with self.assertLogs("onda-home", "ERROR"):
+            o.nightly()
+        with open(self._rules_file(), "w") as f:
+            f.write('grupos = "^XX"\n')
+        o.nightly()
         self.assertEqual(api.channels[1]["streams"], [1])
 
     def test_lista_de_streams_a_medias_no_toca_nada(self):

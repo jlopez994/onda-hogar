@@ -71,7 +71,8 @@ El disco que usan el diferido y la caché de grabaciones, y si lo grabado se bor
 
 Onda Hogar mira cómo va cada origen al verlo (cortes, saltos de origen, si va por debajo de tiempo real) y cada noche
 ordena los orígenes de cada canal: tu favorito primero, luego los más fiables y luego los de mejor calidad. Tras un
-fallo, el origen que funciona pasa a ser el primero. Sin datos claros no mueve nada. Con `config/organizador.toml` (ver
+fallo, el origen que funciona pasa a ser el primero. Solo mueve por lo medido: sin medidas, ni las de Onda Hogar ni la
+resolución y fps que mide Dispatcharr, el orden se queda como está. Con `config/organizador.toml` (ver
 [el ejemplo](config/organizador.example.toml)) también junta en un canal el mismo canal de varios proveedores y puede
 crear los que faltan; nunca toca el nombre, el número ni el grupo de tus canales ni borra los que creaste tú.
 `ORGANIZADOR=0` en `.env` lo apaga.
@@ -144,7 +145,8 @@ Disk limits for timeshift and the recordings cache, and automatic deletion of re
 
 Onda Home watches how each source behaves while it is played (drops, source switches, falling behind real time) and every
 night reorders the sources of each channel: your favorite first, then the most reliable, then the best quality. After a
-failure, the source that works moves to the top. Without clear data it moves nothing. With `config/organizador.toml`
+failure, the source that works moves to the top. It only moves by what has been measured: without Onda Home's data or
+the resolution and fps Dispatcharr measured, the order stays as it is. With `config/organizador.toml`
 (see [the example](config/organizador.example.toml)) it also merges the same channel from several providers and can
 create the missing ones; it never changes the name, number or group of your channels nor deletes the ones you made.
 `ORGANIZADOR=0` in `.env` turns it off.

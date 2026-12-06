@@ -187,7 +187,7 @@ def classify(channels: list[dict], streams: list[dict], group_names: dict, rules
         for k in ks - {""}:
             owner.setdefault(k, set()).add(cid)
     out["ambiguous"] = sorted(k for k, ids in owner.items() if len(ids) > 1)
-    existing_by_name = {ch.get("name"): ch for ch in channels if ch["id"] in done}
+    existing_by_name = {ch.get("name"): ch for ch in channels}
     blocked = {ch["id"]: set(removed) for ch, _, removed, _ in completed}
 
     added: dict[int, list[int]] = {}
@@ -198,7 +198,7 @@ def classify(channels: list[dict], streams: list[dict], group_names: dict, rules
         k = key(s["name"])
         f = next((f for f in rules.fixed if f.match and f.match.match(k)), None)
         if f and f.name in existing_by_name:
-            target = existing_by_name[f.name]["id"]
+            target = existing_by_name[f.name]["id"]  # si es automático o ignorado, no se toca ni se duplica
         elif f:
             new.setdefault(f"={f.name}", []).append(s)
             continue
@@ -249,7 +249,7 @@ def fixed_changes(channels: list[dict], rules: Rules) -> dict[int, dict]:
         if ch is None:
             continue
         change = {}
-        if f.number and number(ch) != f.number and f.number not in used:
+        if f.number and number(ch) != f.number and f.number not in used and not rules.ignored({"channel_number": f.number}):
             change["number"] = f.number
             used.add(f.number)
         for field in ("group", "epg", "icon"):

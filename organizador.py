@@ -117,7 +117,10 @@ class Organizer:
             self.state["origenes"], self._runs, switched = origenes.observe(
                 self.state["origenes"], self._runs, channels, now, set(self._chosen), self._measured)
         for uuid, sid in switched:
-            self._promote(uuid, sid)
+            try:
+                self._promote(uuid, sid)
+            except Exception as e:  # uno que falla no deja sin subir a los demás
+                log.warning("organizador: no se pudo subir el origen %s: %s", sid, e)
 
     def _promote(self, uuid: str, sid: int) -> None:
         found = self._api("POST", "/api/channels/channels/by-uuids/", {"uuids": [uuid]})
@@ -161,7 +164,10 @@ class Organizer:
             log.warning("organizador: %d claves son de más de un canal y sus orígenes nuevos no van a ninguno: %s",
                         len(plan["ambiguous"]), ", ".join(plan["ambiguous"][:10]))
         counts = {"borrados": 0, "creados": 0, "ordenados": 0, "iconos": 0}
-        canales = dict(plan["state"])
+        # Lo de un canal que hoy no se completa (configuración rota, fuera de ámbito) se guarda: si no, mañana volvería
+        # a poner lo que se quitó a mano.
+        alive = {str(c["id"]): c.get("uuid") for c in channels if c["id"] not in plan["delete"]}
+        canales = {k: v for k, v in known.items() if alive.get(k) == v.get("uuid")} | plan["state"]
         group_ids = {name: gid for gid, name in groups.items()}
         epg = None
 
@@ -211,7 +217,7 @@ class Organizer:
             if new != cur:
                 self._api("PATCH", f"/api/channels/channels/{ch['id']}/", {"streams": new})
                 counts["ordenados"] += 1
-            if str(ch["id"]) in canales:
+            if str(ch["id"]) in plan["state"]:  # los de hoy; los guardados esperan a volver para ver qué se quitó
                 canales[str(ch["id"])] = {**canales[str(ch["id"])], "vistos": new}
             if not ch.get("logo_id") and (url := clasificar.icon_for({"streams": new}, by_id)):
                 icons[ch["id"]] = url
