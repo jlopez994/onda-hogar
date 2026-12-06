@@ -187,7 +187,9 @@ def classify(channels: list[dict], streams: list[dict], group_names: dict, rules
         for k in ks - {""}:
             owner.setdefault(k, set()).add(cid)
     out["ambiguous"] = sorted(k for k, ids in owner.items() if len(ids) > 1)
-    existing_by_name = {ch.get("name"): ch for ch in channels}
+    # Los que se completan mandan sobre otro del mismo nombre; los que se borran esta noche no cuentan.
+    existing_by_name = {ch.get("name"): ch for ch in channels if ch["id"] not in done and ch["id"] not in out["delete"]} | {
+        ch.get("name"): ch for ch, *_ in completed}
     blocked = {ch["id"]: set(removed) for ch, _, removed, _ in completed}
 
     added: dict[int, list[int]] = {}

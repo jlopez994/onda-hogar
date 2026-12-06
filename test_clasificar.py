@@ -111,6 +111,12 @@ class Clasificar(unittest.TestCase):
         self.assertEqual((plan["create"], plan["members"]), ([], {}))
         self.assertEqual(c.fixed_changes([ch(1, "Uno", [])], c.load_rules('ignorar = ["100-199"]\n[[canal]]\nnombre = "Uno"\nnumero = 150\n')), {})
 
+    def test_configuracion_va_al_completado_aunque_haya_otro_del_mismo_nombre(self):
+        rules = c.load_rules('grupos = "^XX"\n[[canal]]\nnombre = "Uno"\ncoincide = "UNO"\n')
+        channels = [ch(1, "Uno", [1]), ch(2, "Uno", [], auto_created=True)]
+        plan = c.classify(channels, [s(1, "XX: UNO"), s(2, "XX: UNO", account=2)], GROUPS, rules, {})
+        self.assertEqual(plan["members"], {1: [1, 2]})
+
     def test_configuracion_fuerza_canal_y_numero(self):
         streams = [s(1, "XX: CANAL UNO"), s(2, "XX: EL UNO", account=2)]
         rules = c.load_rules('grupos = "^XX"\n[[canal]]\nnombre = "Uno"\ncoincide = "CANALUNO|ELUNO"\nnumero = 7\n'

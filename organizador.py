@@ -167,7 +167,7 @@ class Organizer:
         # Lo de un canal que hoy no se completa (configuración rota, fuera de ámbito) se guarda: si no, mañana volvería
         # a poner lo que se quitó a mano.
         alive = {str(c["id"]): c.get("uuid") for c in channels if c["id"] not in plan["delete"]}
-        canales = {k: v for k, v in known.items() if alive.get(k) == v.get("uuid")} | plan["state"]
+        canales = {k: v for k, v in known.items() if k in alive and alive[k] == v.get("uuid")} | plan["state"]
         group_ids = {name: gid for gid, name in groups.items()}
         epg = None
 
@@ -217,8 +217,10 @@ class Organizer:
             if new != cur:
                 self._api("PATCH", f"/api/channels/channels/{ch['id']}/", {"streams": new})
                 counts["ordenados"] += 1
-            if str(ch["id"]) in plan["state"]:  # los de hoy; los guardados esperan a volver para ver qué se quitó
-                canales[str(ch["id"])] = {**canales[str(ch["id"])], "vistos": new}
+            if (k := str(ch["id"])) in plan["state"]:
+                canales[k] = {**canales[k], "vistos": new}
+            elif k in canales:  # los guardados esperan a volver para ver qué se quitó a mano; lo que quita él no cuenta
+                canales[k] = {**canales[k], "vistos": [x for x in canales[k].get("vistos") or [] if x in new or x not in cur]}
             if not ch.get("logo_id") and (url := clasificar.icon_for({"streams": new}, by_id)):
                 icons[ch["id"]] = url
 
