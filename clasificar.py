@@ -180,8 +180,9 @@ def classify(channels: list[dict], streams: list[dict], group_names: dict, rules
         keys_of[ch["id"]] = {key(ch.get("name") or "")} | {key(by_id[x]["name"]) for x in provider}
 
     done = {ch["id"] for ch, *_ in completed}
-    reserved = {key(ch.get("name") or "") for ch in channels if ch["id"] not in done} | {
-        key(by_id[x]["name"]) for ch in channels if ch["id"] not in done for x in ch.get("streams") or [] if x in by_id}
+    others = [ch for ch in channels if ch["id"] not in done and ch["id"] not in out["delete"]]
+    reserved = {key(ch.get("name") or "") for ch in others} | {
+        key(by_id[x]["name"]) for ch in others for x in ch.get("streams") or [] if x in by_id}
     owner: dict[str, set] = {}
     for cid, ks in keys_of.items():
         for k in ks - {""}:
