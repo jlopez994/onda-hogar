@@ -547,6 +547,20 @@ class OndaTest(unittest.TestCase):
         self.assertNotIn(XC_USERS["bob"], line)
         self.assertNotIn("clave", line)
 
+    def test_source_avisa_al_organizador_de_que_lo_pidio_alguien(self) -> None:
+        picked = []
+        self.app.organizer = mock.Mock(chosen=lambda uuid, sid: picked.append((uuid, sid)))
+        self.assertEqual(self.source("bob", XC_USERS["bob"], 10)[0], 200)
+        self.assertEqual(picked, [("canal-a", 10)])
+
+    def test_organizador_apagado_sin_clave_o_sin_disco(self) -> None:
+        for cfg, level in ((s.Config(port=0), "INFO"), (s.Config(port=0, api_key="k", organizer_dir="/no/existe"), "ERROR")):
+            srv = s.make_server(cfg, host="127.0.0.1")
+            with self.subTest(level=level), self.assertLogs("onda-home", level):
+                s.start_organizer(srv)
+            self.assertIsNone(srv.organizer)
+            srv.server_close()
+
     def test_source_dentro_del_proveedor_lleno_que_ya_usa_el_canal(self) -> None:
         self.assertEqual(self.source("alice", XC_USERS["alice"], 15)[:2], (200, {"ok": True, "source": 15}))
         self.assertEqual(self.fake.changed, [("canal-a", {"stream_id": 15})])

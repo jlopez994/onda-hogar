@@ -1,0 +1,28 @@
+# Configuración del organizador. Cópiala a config/organizador.toml y deja solo lo que quieras; se lee cada noche, sin
+# reiniciar. Sin este fichero el organizador solo ordena los orígenes, pone los iconos que faltan y limpia lo suyo.
+
+# Grupos del proveedor (regex, sin distinguir mayúsculas) con los que junta orígenes: a cada canal cuyos orígenes salen
+# todos de estos grupos le añade los de otros proveedores con el mismo nombre normalizado.
+#grupos = "^ES\\|"
+
+# Grupos que nunca entran en un canal, aunque casen con `grupos`.
+#excluir = "PPV|ADULT"
+
+# Con true, también crea un canal por cada nombre de esos grupos que aún no tenga canal (pueden ser cientos).
+#crear = false
+
+# Primer número para los canales nuevos. Por defecto, el siguiente al más alto que haya.
+#primer_numero = 1000
+
+# Números de canal que no toca nunca (los que lleva otra herramienta).
+#ignorar = ["1100-1199"]
+
+# Excepciones por canal, por su nombre exacto (si no existe y `coincide` casa con algo, lo crea).
+# `coincide`: regex sobre el nombre normalizado (mayúsculas, sin tildes, sin prefijo ni calidades: "ES: La 1 HD" -> LA1).
+#[[canal]]
+#nombre = "La 1"
+#coincide = "LA1|LA1HD"
+#numero = 1
+#grupo = "Generalistas"
+#epg = "La1.es"
+#icono = "https://example.com/la1.png"

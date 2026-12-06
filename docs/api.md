@@ -51,7 +51,8 @@ reconocer un servidor Onda Hogar (onda-web, `docs/hogar.md`).
 - `POST /onda/v1/source/favorite` `+ {channel,source,favorite}` → `200 {"ok":true,"source","favorite"}` u
   `409 origen_no_valido`. Marca (`true`) o quita (`false`) el origen favorito del canal, uno por canal y para toda la
   casa, guardado en el ajuste `onda_favoritos` de Dispatcharr. Al marcarlo pasa a ser el primero del canal (la carta
-  sigue la última); quitarlo no devuelve el orden anterior. No cambia lo que se está viendo.
+  sigue la última); quitarlo no devuelve el orden anterior. No cambia lo que se está viendo. El organizador (abajo) lo
+  mantiene primero.
 
 `sources`, `source` y `source/favorite` valen para un canal que ve el usuario o una tele del mando.
 
@@ -113,6 +114,27 @@ una línea por línea y sin contraseñas, para buscarlo por `ref`. No necesita l
 
 `/onda/v1/eventos` da `404 no_encontrado`: las apps lo tratan como «no hay canales de eventos». Las cuentas se crean en
 Dispatcharr.
+
+## Organizador
+
+Sin ruta propia: un hilo del servicio (`organizador.py`) que necesita la clave de API y su carpeta escribible
+(`ORGANIZADOR_DIR`, `/var/onda/organizador`); `ORGANIZADOR=0` lo apaga.
+
+- Cada 15 s lee `/proxy/ts/status` y apunta por origen, en `estado.json` y sin nada de quién lo ve, el tiempo visto, el
+  tiempo por debajo de tiempo real (`ffmpeg_speed < 1`, pasados los primeros 20 s) o en búfer, los cambios de origen que
+  no pidió nadie desde `source`, los errores, los arranques de más de 10 s y la altura y fps medidos. Cuando el canal
+  cambia de origen, el nuevo pasa a ser el primero (salvo la carta, un stream propio).
+- Cada noche a `ORGANIZADOR_HORA` (UTC, 4): baja un 10 % lo medido, pone a cada origen un nivel (bueno por debajo de 1
+  fallo por hora, malo desde 3, con histéresis y al menos 30 min vistos) y reordena cada canal: favorito, nivel, y entre
+  los medidos por Dispatcharr, altura, H.264 antes que HEVC y 50 fps antes que 25, alternando proveedores a igualdad. Es
+  estable: lo que empata no se mueve. Los caducados salen del canal si quedan otros.
+- Rellena los iconos que faltan (el más repetido entre sus orígenes, si no el del EPG) y borra los que puso él y ya no
+  usa nadie.
+- Con `/etc/onda/organizador.toml` (`ORGANIZADOR_CONFIG`; ejemplo en `config/organizador.example.toml`): completa los
+  canales cuyos orígenes salen todos de `grupos` con los de otros proveedores del mismo nombre normalizado, con
+  `crear = true` crea los que faltan, y aplica las excepciones por canal. No vuelve a poner un origen que se quitó a
+  mano, solo borra los canales que creó él cuando se quedan sin orígenes y no toca los automáticos de Dispatcharr ni los
+  números de `ignorar`.
 
 ## Ampliarlo
 
