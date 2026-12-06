@@ -97,7 +97,7 @@ El móvil maneja una tele con Onda abierta, sea cual sea el usuario de cada uno.
 
 - `POST /onda/v1/mando/tele` `{username,password,device,name?,kind,state,wait?}` → `200 {"orders":[…]}`. La tele cuenta
   lo que tiene puesto y se lleva las órdenes pendientes; con `wait: true` espera hasta 10 s a que llegue alguna.
-  `kind`: `lg` o `androidtv`. `state`: `{channel, name, title, paused, behind_s, direct}`.
+  `kind`: `lg`, `androidtv` o `appletv` (la Apple TV ignora `volume`). `state`: `{channel, name, title, paused, behind_s, direct}`.
 - `POST /onda/v1/mando/teles` `{username,password,device}` → `200 {"teles":[{device,name,kind,state,seen_s}]}`: las
   teles que han llamado en los últimos 30 s.
 - `POST /onda/v1/mando/orden` `+ {tele, action, …}` → `200 {"ok":true}` o `404 tele_no_conectada`. `action`: `tune` y

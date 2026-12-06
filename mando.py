@@ -12,7 +12,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Callable
 
-KINDS = {"lg", "androidtv"}
+KINDS = {"lg", "androidtv", "appletv"}
 ACTIONS = {"tune", "zap", "toggle", "play", "pause", "seek", "live", "stop", "volume", "reload", "direct", "timeshift", "source"}
 # Una tele que no ha llamado en este rato está apagada o con Onda cerrada.
 ONLINE_S = 30.0
