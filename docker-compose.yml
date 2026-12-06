@@ -14,11 +14,13 @@ services:
       - ${DISPATCHARR_DATA:-dispatcharr_data}:/data
 
   onda-home:
+    # Se descarga de ghcr.io; si esa etiqueta no existe (o no hay red), se compila aquí.
+    image: ghcr.io/jlopez994/onda-hogar:${ONDA_TAG:-1}
+    pull_policy: missing
     build:
       context: .
       args:
         ONDA_VERSION: ${ONDA_VERSION:-dev}
-    image: onda-home:${ONDA_VERSION:-dev}
     restart: unless-stopped
     environment:
       DISPATCHARR_URL: http://dispatcharr:9191

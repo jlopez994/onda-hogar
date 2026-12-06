@@ -42,6 +42,16 @@ docker compose -f docker-compose.existing.yml up -d
 
 El servidor queda en `http://<ip-del-servidor>:9192` (puerto `ONDA_PORT`).
 
+La imagen de Onda Hogar (`ghcr.io/jlopez994/onda-hogar`, para amd64 y arm64) se descarga sola. Para actualizar:
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+(con `-f docker-compose.existing.yml` si usas ese). Por defecto va la última 1.x; para fijar una versión, pon
+`ONDA_TAG` en `.env`. Si la imagen no se puede descargar, se compila en tu equipo; en ese caso actualiza con
+`git pull && docker compose build && docker compose up -d`, porque `pull` no renueva una imagen compilada aquí.
+
 ### Acceder desde fuera de casa
 
 Onda no pone ningún relé ni servidor en medio: el acceso desde fuera lo pones tú. Lo más sencillo es la VPN de tu
@@ -95,6 +105,16 @@ docker compose -f docker-compose.existing.yml up -d
 ```
 
 The server is then at `http://<server-ip>:9192` (`ONDA_PORT`).
+
+The Onda Home image (`ghcr.io/jlopez994/onda-hogar`, for amd64 and arm64) is downloaded automatically. To update:
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+(with `-f docker-compose.existing.yml` if you use that one). It runs the latest 1.x by default; to pin a version, set
+`ONDA_TAG` in `.env`. If the image can't be downloaded, it's built on your machine; in that case update with
+`git pull && docker compose build && docker compose up -d`, because `pull` doesn't refresh an image built locally.
 
 ### Access from outside your home
 
