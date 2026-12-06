@@ -939,14 +939,14 @@ class OndaTest(unittest.TestCase):
                 self.assertEqual(self.call("POST", path, {"username": "alice", "password": XC_USERS["alice"]})[:2],
                                  (404, {"error": "no_encontrado"}))
 
-    def test_una_extension_anade_rutas_post_sin_pisar_las_propias(self) -> None:
+    def test_una_extension_anade_rutas_post(self) -> None:
         seen = []
 
         def extra(srv, ip, raw):
             seen.append((srv is self.app, json.loads(raw)))
             return 200, {"extra": True}, "ok", "alice", "Pixel 8"
         self.start_app(self.cfg, s.Extension(
-            routes={"/onda/v1/extra": extra, s.PATH_NOW: lambda *a: (418, {}, "pisada", "-", "-")},
+            routes={"/onda/v1/extra": extra},
             setup=lambda srv: setattr(srv, "propio", srv.cfg.port),
         ))
         self.assertEqual(self.app.propio, 0)
@@ -960,7 +960,7 @@ class OndaTest(unittest.TestCase):
         self.assertEqual(self.call("GET", s.PATH_HEALTH)[:2], (200, {"status": "ok", "hogar": 1, "version": "dev"}))
 
     def test_una_extension_no_acepta_rutas_que_no_se_alcanzarian(self) -> None:
-        for path in ("/otra", s.PATH_TIMESHIFT + "x", s.PATH_RECORDING + "x"):
+        for path in ("/otra", s.PATH_TIMESHIFT + "x", s.PATH_RECORDING + "x", s.PATH_NOW, s.PATH_REMOTE_TV):
             with self.subTest(path=path), self.assertRaises(ValueError):
                 s.Extension(routes={path: lambda *a: None})
 

@@ -29,6 +29,7 @@ from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import MappingProxyType
 
 import grabaciones
 import mando
@@ -53,6 +54,8 @@ PATH_REMOTE_TV = "/onda/v1/mando/tele"
 PATH_REMOTE_TVS = "/onda/v1/mando/teles"
 PATH_REMOTE_ORDER = "/onda/v1/mando/orden"
 REMOTE_PATHS = {PATH_REMOTE_TV: "tv", PATH_REMOTE_TVS: "tvs", PATH_REMOTE_ORDER: "order"}
+OWN_PATHS = frozenset((PATH_HEALTH, PATH_RELEASE, PATH_NOW, PATH_REPORT, PATH_SOURCES, PATH_SOURCE, PATH_SOURCE_FAVORITE,
+                       PATH_RECORDINGS, PATH_RECORD, PATH_RECORD_DELETE, PATH_RECORD_STOP, PATH_RECORD_KEEP, *REMOTE_PATHS))
 # El trozo de Dispatcharr (grabación en curso) o el del HLS rehecho de un .mkv.
 REC_SEGMENT_RE = re.compile(r"seg_\d{1,10}\.ts")
 MAX_RECORDING = 6 * 3600
@@ -1324,9 +1327,7 @@ class Handler(BaseHTTPRequestHandler):
         elif (decide := self.server.extension.routes.get(path)) is not None and method == "POST":
             srv = self.server
             self._answer(path.removeprefix("/onda/v1/"), lambda ip, raw: decide(srv, ip, raw))
-        elif path in (PATH_HEALTH, PATH_RELEASE, PATH_NOW, PATH_REPORT, PATH_SOURCES, PATH_SOURCE,
-                      PATH_SOURCE_FAVORITE, PATH_RECORDINGS, PATH_RECORD, PATH_RECORD_DELETE, PATH_RECORD_STOP, PATH_RECORD_KEEP, *REMOTE_PATHS,
-                      *self.server.extension.routes):
+        elif path in OWN_PATHS or path in self.server.extension.routes:
             self._send(405, {"error": "metodo_no_permitido"})
         else:
             self._send(404, {"error": "no_encontrado"})
@@ -1389,7 +1390,7 @@ class Handler(BaseHTTPRequestHandler):
 class Extension:
     """Lo que añade una capa propia que arranca con main(Extension(...)); por defecto, nada (docs/api.md, «Ampliarlo»)."""
     # Rutas POST de /onda/v1/ que no son de aquí: ruta -> decide(server, ip, cuerpo), como un decide de Handler._answer.
-    # No pisan las propias (se miran después). Credenciales y límite los pone cada decide, p. ej. con _as_user.
+    # No pueden coincidir con las propias. Credenciales y límite los pone cada decide, p. ej. con _as_user.
     routes: Mapping[str, Callable[["Server", str, bytes], tuple[int, dict, str, str, str]]] = field(default_factory=dict)
     # Al final de make_server: su estado, o cambiar server.rules antes de que main arranque su hilo.
     setup: Callable[["Server"], None] = lambda server: None
@@ -1397,8 +1398,10 @@ class Extension:
     measured: Callable[[dict], dict] = lambda stats: stats
 
     def __post_init__(self) -> None:
-        # Fuera de /onda/v1/ no tendrían CORS, y bajo el diferido o las grabaciones nunca se alcanzarían.
-        if bad := [p for p in self.routes if not p.startswith("/onda/v1/") or p.startswith((PATH_TIMESHIFT, PATH_RECORDING))]:
+        object.__setattr__(self, "routes", MappingProxyType(dict(self.routes)))  # lo validado no cambia después
+        # Fuera de /onda/v1/ no tendrían CORS, y bajo el diferido, las grabaciones o una propia nunca se alcanzarían.
+        if bad := [p for p in self.routes
+                   if not p.startswith("/onda/v1/") or p.startswith((PATH_TIMESHIFT, PATH_RECORDING)) or p in OWN_PATHS]:
             raise ValueError(f"rutas de la extensión no válidas: {bad}")
 
 
