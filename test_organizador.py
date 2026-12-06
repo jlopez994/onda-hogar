@@ -1,0 +1,255 @@
+"""Selftest de organizador.py contra un Dispatcharr de mentira en memoria.
+
+python test_organizador.py        (o pytest test_organizador.py)
+"""
+import json
+import os
+import pathlib
+import re
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timezone
+
+sys.path.insert(0, str(pathlib.Path(__file__).parent))
+import organizador as org  # noqa: E402
+
+GROUPS = [{"id": 10, "name": "XX| NACIONALES"}, {"id": 30, "name": "XX| PPV"}]
+
+
+class FakeApi:
+    """Lo justo de la API de Dispatcharr; las listas van paginadas de dos en dos, como la de verdad con `next`."""
+
+    def __init__(self, channels, streams, logos=(), epg=()):
+        self.channels = {c["id"]: c for c in channels}
+        self.streams, self.logos, self.epg, self.groups = list(streams), list(logos), list(epg), list(GROUPS)
+        self.writes, self.status = [], {"channels": []}
+
+    def _page(self, rows, path):
+        m = re.search(r"[?&]page=(\d+)", path)
+        page = int(m[1]) if m else 1
+        nxt = f"http://d/x/?page_size=2&page={page + 1}" if page * 2 < len(rows) else None
+        base = path.split("?")[0]
+        return {"results": rows[(page - 1) * 2:page * 2], "next": nxt and nxt.replace("/x/", base)}
+
+    def __call__(self, method, path, body=None):
+        base = path.split("?")[0]
+        if method == "GET":
+            lists = {"/api/channels/channels/": list(self.channels.values()), "/api/channels/streams/": self.streams,
+                     "/api/channels/logos/": self.logos, "/api/epg/epgdata/": self.epg}
+            if base in lists:
+                return self._page(lists[base], path)
+            if base == "/api/channels/groups/":
+                return self.groups
+            if base == "/proxy/ts/status":
+                return self.status
+            if m := re.fullmatch(r"/api/channels/channels/(\d+)/streams/", base):
+                ids = self.channels[int(m[1])]["streams"]
+                return [s for s in self.streams if s["id"] in ids]
+            raise AssertionError(path)
+        self.writes.append((method, base, body))
+        if base == "/api/channels/channels/by-uuids/":
+            return [c for c in self.channels.values() if c["uuid"] in body["uuids"]]
+        if method == "POST" and base == "/api/channels/channels/":
+            cid = max(self.channels) + 1
+            self.channels[cid] = {"id": cid, "uuid": f"nuevo-{cid}", "auto_created": False, "logo_id": None,
+                                  "epg_data_id": None, **body}
+            return self.channels[cid]
+        if method == "POST" and base == "/api/channels/groups/":
+            self.groups.append({"id": 99, "name": body["name"]})
+            return self.groups[-1]
+        if method == "POST" and base == "/api/channels/logos/":
+            self.logos.append({"id": 500 + len(self.logos), "url": body["url"], "channel_count": 0})
+            return self.logos[-1]
+        if m := re.fullmatch(r"/api/channels/channels/(\d+)/", base):
+            if method == "DELETE":
+                del self.channels[int(m[1])]
+            else:
+                self.channels[int(m[1])].update(body)
+            return self.channels.get(int(m[1]))
+        if m := re.fullmatch(r"/api/channels/logos/(\d+)/", base):
+            self.logos = [lg for lg in self.logos if lg["id"] != int(m[1])]
+        return {}
+
+
+def ch(cid, name, streams, **extra):
+    return {"id": cid, "uuid": f"uuid-{cid}", "name": name, "channel_number": float(cid), "streams": streams,
+            "auto_created": False, "logo_id": None, "epg_data_id": None, **extra}
+
+
+def s(sid, name, account=1, group=10, **extra):
+    return {"id": sid, "name": name, "m3u_account": account, "channel_group": group, **extra}
+
+
+class Base(unittest.TestCase):
+    def make(self, api, rules="", favorites=None, clock=None):
+        self.dir = tempfile.mkdtemp()
+        path = os.path.join(self.dir, "organizador.toml")
+        with open(path, "w") as f:
+            f.write(rules)
+        kwargs = {"clock": clock} if clock else {}
+        self._rules_file = lambda: path
+        return org.Organizer(api, self.dir, path, 4, lambda: favorites or {}, **kwargs)
+
+
+class Noche(Base):
+    def test_completa_ordena_y_la_segunda_noche_no_escribe(self):
+        api = FakeApi([ch(1, "Uno", [1, 9]), ch(2, "Dos", [3], auto_created=True)],
+                      [s(1, "XX: UNO"), s(2, "XX: UNO HD", account=2, stream_stats={"resolution": "1920x1080"}),
+                       s(3, "XX: DOS"), s(9, "Carta", account=0, is_custom=True)])
+        o = self.make(api, 'grupos = "^XX"\n')
+        self.assertEqual(o.nightly()["ordenados"], 1)
+        self.assertEqual(api.channels[1]["streams"], [1, 2, 9])
+        api.writes.clear()
+        o.nightly()
+        self.assertEqual(api.writes, [])
+
+    def test_favorito_primero(self):
+        api = FakeApi([ch(1, "Uno", [1, 2])], [s(1, "XX: UNO"), s(2, "XX: UNO", account=2)])
+        self.make(api, favorites={1: 2}).nightly()
+        self.assertEqual(api.channels[1]["streams"], [2, 1])
+
+    def test_crea_con_epg_e_icono_y_borra_el_suyo_cuando_se_vacia(self):
+        api = FakeApi([ch(1, "Viejo", [])], [s(1, "XX: NUEVO", tvg_id="nuevo.xx", logo_url="http://i/n.png")],
+                      epg=[{"id": 70, "tvg_id": "nuevo.xx"}])
+        o = self.make(api, 'grupos = "^XX"\ncrear = true\n')
+        self.assertEqual(o.nightly()["creados"], 1)
+        new = api.channels[2]
+        self.assertEqual((new["name"], new["channel_number"], new["streams"]), ("NUEVO", 2, [1]))
+        self.assertIn(("POST", "/api/channels/channels/batch-set-epg/", {"associations": [{"channel_id": 2, "epg_data_id": 70}]}),
+                      api.writes)
+        self.assertEqual(new["logo_id"], 500)
+        api.streams.clear()  # el proveedor lo quitó y Dispatcharr borró el stream
+        new["streams"] = []
+        o.nightly()
+        self.assertNotIn(2, api.channels)
+        self.assertIn(1, api.channels)  # el hecho a mano sigue aunque esté vacío
+        self.assertEqual(api.logos, [])  # su icono ya no lo usa nadie
+        self.assertEqual(o.state["iconos"], [])
+
+    def test_caducado_fuera_salvo_si_es_el_unico(self):
+        api = FakeApi([ch(1, "Uno", [1, 2]), ch(3, "Tres", [3])],
+                      [s(1, "XX: UNO", is_stale=True), s(2, "XX: UNO", account=2), s(3, "XX: TRES", is_stale=True)])
+        self.make(api).nightly()
+        self.assertEqual(api.channels[1]["streams"], [2])
+        self.assertEqual(api.channels[3]["streams"], [3])
+
+    def test_icono_de_los_origenes_sin_pisar_el_puesto(self):
+        api = FakeApi([ch(1, "Uno", [1]), ch(2, "Dos", [2], logo_id=7), ch(3, "Tres", [3], epg_data_id=4)],
+                      [s(1, "UNO", logo_url="http://i/u.png"), s(2, "DOS", logo_url="http://i/d.png"), s(3, "TRES")],
+                      logos=[{"id": 7, "url": "http://i/mio.png", "channel_count": 1}])
+        self.make(api).nightly()
+        self.assertEqual(api.channels[1]["logo_id"], 501)  # nuevo: el 7 es de otro
+        self.assertEqual(api.channels[2]["logo_id"], 7)
+        self.assertIn(("POST", "/api/channels/channels/set-logos-from-epg/", {"channel_ids": [3]}), api.writes)
+
+    def test_ignorados_no_se_tocan(self):
+        api = FakeApi([ch(150, "Evento", [2, 1])], [s(1, "UNO", stream_stats={"resolution": "1920x1080"}),
+                                                    s(2, "UNO", logo_url="http://i/u.png", stream_stats={"resolution": "1280x720"})])
+        self.make(api, 'ignorar = ["100-199"]\n').nightly()
+        self.assertEqual(api.writes, [])
+
+    def test_configuracion_rota_no_clasifica_pero_ordena(self):
+        api = FakeApi([ch(1, "Uno", [1])], [s(1, "XX: UNO"), s(2, "XX: UNO", account=2)])
+        with self.assertLogs("onda-home", "ERROR"):
+            self.make(api, 'grupos = "("\n').nightly()
+        self.assertEqual(api.channels[1]["streams"], [1])
+
+    def test_lo_quitado_a_mano_se_recuerda_aunque_una_noche_falle_la_configuracion(self):
+        api = FakeApi([ch(1, "Uno", [1])], [s(1, "XX: UNO"), s(2, "XX: UNO", account=2)])
+        o = self.make(api, 'grupos = "^XX"\n')
+        o.state["canales"]["1"] = {"uuid": "uuid-1", "propio": False, "vistos": [1, 2], "quitados": []}
+        with open(self._rules_file(), "w") as f:
+            f.write('grupos = "("\n')
+        with self.assertLogs("onda-home", "ERROR"):
+            o.nightly()
+        with open(self._rules_file(), "w") as f:
+            f.write('grupos = "^XX"\n')
+        o.nightly()
+        self.assertEqual(api.channels[1]["streams"], [1])
+
+    def test_lista_de_streams_a_medias_no_toca_nada(self):
+        api = FakeApi([ch(1, "Uno", [1, 2]), ch(2, "Dos", [3])], [s(3, "DOS")])
+        o = self.make(api)
+        o.state["canales"]["2"] = {"uuid": "uuid-2", "propio": True}
+        with self.assertRaises(ValueError):
+            o.nightly()
+        self.assertEqual(api.writes, [])
+
+    def test_estado_roto_se_aparta(self):
+        self.dir = tempfile.mkdtemp()
+        path = os.path.join(self.dir, org.STATE_FILE)
+        with open(path, "w") as f:
+            f.write("{roto")
+        with self.assertLogs("onda-home", "ERROR"):
+            self.assertEqual(org.load_state(path)["canales"], {})
+        self.assertTrue(os.path.exists(path + ".roto"))
+
+    def test_estado_en_disco_y_se_recupera(self):
+        api = FakeApi([ch(1, "Uno", [1])], [s(1, "XX: UNO")])
+        o = self.make(api, 'grupos = "^XX"\n')
+        o.nightly()
+        with open(os.path.join(self.dir, org.STATE_FILE)) as f:
+            saved = json.load(f)
+        self.assertEqual(saved["canales"]["1"]["vistos"], [1])
+        self.assertEqual(org.load_state(os.path.join(self.dir, org.STATE_FILE))["canales"], saved["canales"])
+        self.assertFalse(os.path.exists(os.path.join(self.dir, org.STATE_FILE + ".tmp")))
+
+    def test_sin_carpeta_escribible_no_arranca(self):
+        with self.assertRaises(OSError):
+            org.Organizer(FakeApi([], []), "/no/existe/organizador", "/no/existe/x.toml", 4, dict)
+
+
+class Muestras(Base):
+    def test_tras_un_cambio_por_fallo_el_nuevo_va_primero(self):
+        api = FakeApi([ch(1, "Uno", [1, 2, 9])], [s(1, "UNO"), s(2, "UNO", account=2), s(9, "Carta", is_custom=True)])
+        t = [1000.0]
+        o = self.make(api, clock=lambda: t[0])
+        api.status = {"channels": [{"channel_id": "uuid-1", "stream_id": 1, "state": "active", "started_at": 990.0}]}
+        o.sample()
+        t[0] += 15
+        api.status["channels"][0]["stream_id"] = 2
+        o.sample()
+        self.assertEqual(api.channels[1]["streams"], [2, 1, 9])
+        self.assertEqual(o.state["origenes"]["1"]["fallos"], 1)
+
+    def test_pedido_a_mano_no_es_fallo_y_la_carta_no_sube(self):
+        api = FakeApi([ch(1, "Uno", [1, 2, 9])], [s(1, "UNO"), s(2, "UNO", account=2), s(9, "Carta", is_custom=True)])
+        t = [1000.0]
+        o = self.make(api, clock=lambda: t[0])
+        api.status = {"channels": [{"channel_id": "uuid-1", "stream_id": 1, "state": "active", "started_at": 990.0}]}
+        o.sample()
+        o.chosen("uuid-1", 9)
+        t[0] += 15
+        api.status["channels"][0]["stream_id"] = 9
+        o.sample()
+        self.assertEqual(api.channels[1]["streams"], [1, 2, 9])
+        self.assertNotIn("fallos", o.state["origenes"].get("1", {}))
+
+    def test_no_sube_nada_en_canales_automaticos_ni_ignorados(self):
+        api = FakeApi([ch(1, "Auto", [1, 2], auto_created=True), ch(150, "Evento", [1, 2])],
+                      [s(1, "UNO"), s(2, "UNO", account=2)])
+        t = [1000.0]
+        o = self.make(api, 'ignorar = ["100-199"]\n', clock=lambda: t[0])
+        api.status = {"channels": [{"channel_id": f"uuid-{c}", "stream_id": 1, "state": "active", "started_at": 990.0}
+                                   for c in (1, 150)]}
+        o.sample()
+        t[0] += 15
+        for c in api.status["channels"]:
+            c["stream_id"] = 2
+        o.sample()
+        self.assertEqual([w for w in api.writes if w[0] == "PATCH"], [])
+        self.assertEqual(o.state["origenes"]["1"]["fallos"], 2)  # los cambios sí se vieron
+
+    def test_toca_la_noche_una_vez_a_su_hora(self):
+        at = datetime(2026, 12, 6, 4, 30, tzinfo=timezone.utc).timestamp()
+        o = self.make(FakeApi([], []), clock=lambda: at)
+        self.assertTrue(o.due())
+        o.state["noche"] = "2026-12-06"
+        self.assertFalse(o.due())
+        o2 = self.make(FakeApi([], []), clock=lambda: at + 3600)
+        self.assertFalse(o2.due())
+
+
+if __name__ == "__main__":
+    unittest.main()

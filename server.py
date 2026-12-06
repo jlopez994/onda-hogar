@@ -33,6 +33,7 @@ from types import MappingProxyType
 
 import grabaciones
 import mando
+import organizador
 import reglas
 import timeshift
 
@@ -132,6 +133,11 @@ class Config:
     # La tele llama en bucle (espera de remote_wait s) y además en cada cambio; el móvil lista cada pocos segundos.
     remote_max: int = 240
     remote_wait: float = 10.0
+    # Organizador (organizador.py): sin su carpeta escribible no arranca. La hora es UTC.
+    organizer: bool = True
+    organizer_dir: str = "/var/onda/organizador"
+    organizer_config: str = "/etc/onda/organizador.toml"
+    organizer_hour: int = 4
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -169,6 +175,10 @@ class Config:
             recordings_keep_days=_nonneg(env, "RECORDINGS_KEEP_DAYS", cls.recordings_keep_days),
             remote_max=int(env.get("REMOTE_MAX", cls.remote_max)),
             remote_wait=float(env.get("REMOTE_WAIT", cls.remote_wait)),
+            organizer=env.get("ORGANIZADOR", "1").strip().lower() not in ("0", "no", "false", "off"),
+            organizer_dir=env.get("ORGANIZADOR_DIR", cls.organizer_dir),
+            organizer_config=env.get("ORGANIZADOR_CONFIG", cls.organizer_config),
+            organizer_hour=_hour(env, "ORGANIZADOR_HORA", cls.organizer_hour),
         )
 
 
@@ -180,6 +190,13 @@ def _nonneg(env, name: str, default: float) -> float:
     if not value >= 0:  # también NaN
         raise SystemExit(f"{name} no puede ser negativo (es {env.get(name)!r})")
     return value
+
+
+def _hour(env, name: str, default: int) -> int:
+    value = env.get(name, str(default)).strip()
+    if not (value.isdigit() and int(value) < 24):
+        raise SystemExit(f"{name} tiene que ser una hora de 0 a 23 (es {value!r})")
+    return int(value)
 
 
 def _gib(env, name: str, default: int) -> int:
@@ -492,8 +509,8 @@ def _has_room(account: dict) -> bool:
     )
 
 
-# Ajuste propio de Dispatcharr con el origen favorito de cada canal: este servicio no tiene disco y el sync diario del
-# lineup, si lo hay, lo lee para dejarlo primero.
+# Ajuste propio de Dispatcharr con el origen favorito de cada canal: va con los canales, y el organizador lo deja primero
+# cada noche.
 FAVORITES_KEY = "onda_favoritos"
 _favorites_lock = threading.Lock()
 
@@ -641,8 +658,9 @@ def sources(
 
 def source(
     cfg: Config, limiter: RateLimiter, source_limiter: RateLimiter, ip: str, raw: bytes, tv_users: Callable[[], set[str]] = set,
+    chosen: Callable[[str, int], None] = lambda uuid, sid: None,
 ) -> tuple[int, dict, str, str, str]:
-    """Cambia en caliente el origen del canal, para todos los que lo ven."""
+    """Cambia en caliente el origen del canal, para todos los que lo ven. `chosen`: Organizer.chosen."""
     channel, wanted = _ids(raw, "channel", "source")
     deadline = time.monotonic() + cfg.request_deadline - 1
 
@@ -660,6 +678,7 @@ def source(
         # Cambiar sin tiempo para contestar dejaría a la app sin saber si se hizo.
         if time.monotonic() + c.upstream_timeout > deadline:
             raise UpstreamError("sin tiempo")
+        chosen(uuid, wanted)
         try:
             _admin(c, "POST", f"/proxy/ts/change_stream/{urllib.parse.quote(uuid, safe='')}", {"stream_id": wanted})
         except UpstreamError as e:
@@ -1298,7 +1317,9 @@ class Handler(BaseHTTPRequestHandler):
             srv = self.server
             self._answer("sources", lambda ip, raw: sources(srv.cfg, srv.limiter, srv.sources_limiter, ip, raw, srv.remote.users, srv.extension.measured))
         elif path == PATH_SOURCE and method == "POST":
-            self._answer("source", lambda ip, raw: source(self.server.cfg, self.server.limiter, self.server.source_limiter, ip, raw, self.server.remote.users))
+            srv = self.server
+            chosen = srv.organizer.chosen if srv.organizer else (lambda uuid, sid: None)
+            self._answer("source", lambda ip, raw: source(srv.cfg, srv.limiter, srv.source_limiter, ip, raw, srv.remote.users, chosen))
         elif path == PATH_SOURCE_FAVORITE and method == "POST":
             srv = self.server
             self._answer("source_favorite", lambda ip, raw: source_favorite(srv.cfg, srv.limiter, srv.source_limiter, ip, raw, srv.remote.users))
@@ -1432,6 +1453,8 @@ class Server(ThreadingHTTPServer):
             cache.close_all()
         if auto := getattr(self, "rules", None):
             auto.close()
+        if org := getattr(self, "organizer", None):
+            org.close()
         super().server_close()
 
 
@@ -1457,9 +1480,26 @@ def make_server(cfg: Config, host: str = "0.0.0.0", limiter: RateLimiter | None 
         keep=timedelta(hours=cfg.rules_keep_hours), watching=server.recordings.watching,
         older=timedelta(days=cfg.recordings_keep_days) if cfg.recordings_keep_days > 0 else None,
     )
+    server.organizer = None  # lo pone main: escribe en disco y habla con Dispatcharr en segundo plano
     server.extension = extension or Extension()
     server.extension.setup(server)
     return server
+
+
+def start_organizer(server: Server) -> None:
+    cfg = server.cfg
+    if not (cfg.api_key and cfg.organizer):
+        log.info("organizador apagado%s", "" if cfg.api_key else " (sin DISPATCHARR_API_KEY)")
+        return
+    try:
+        server.organizer = organizador.Organizer(
+            lambda m, p, b=None: _admin(cfg, m, p, b), cfg.organizer_dir, cfg.organizer_config, cfg.organizer_hour,
+            favorites=lambda: _favorites(cfg)[1], measured=server.extension.measured)
+    except OSError as e:  # sin disco no hay histéresis: mejor no ordenar que ordenar a ciegas
+        log.error("organizador apagado: su carpeta %s no se puede escribir (%s)", cfg.organizer_dir, e)
+        return
+    threading.Thread(target=server.organizer.loop, daemon=True).start()
+    log.info("organizador encendido: noche a las %02d:00 UTC", cfg.organizer_hour)
 
 
 def main(extension: Extension | None = None) -> None:
@@ -1477,6 +1517,7 @@ def main(extension: Extension | None = None) -> None:
     server = make_server(cfg, extension=extension)
     if cfg.api_key:  # sin la clave de admin no hay grabaciones que borrar
         threading.Thread(target=server.rules.loop, daemon=True).start()
+    start_organizer(server)
     server.serve_forever()
 
 

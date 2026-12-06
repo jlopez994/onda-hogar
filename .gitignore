@@ -1,4 +1,5 @@
 .env
+config/organizador.toml
 __pycache__/
 .ruff_cache/
 *.pyc
