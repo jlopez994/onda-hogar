@@ -19,6 +19,12 @@ class Remote(unittest.TestCase):
         self.t = [0.0]
         self.r = m.Remote(clock=lambda: self.t[0])
 
+    def test_acepta_la_apple_tv_y_no_otros_tipos(self):
+        self.r.report("ana", "atv-1", "Salón", "appletv", STATE, 0)
+        self.assertEqual([t["kind"] for t in self.r.tvs()], ["appletv"])
+        with self.assertRaises(m.Invalid):
+            self.r.report("ana", "x-1", None, "roku", STATE, 0)
+
     def test_ve_las_teles_encendidas_de_cualquier_usuario(self):
         self.r.report("ana", "lg-1", "Salón", "lg", STATE, 0)
         self.r.report("bob", "lg-2", None, "lg", STATE, 0)
