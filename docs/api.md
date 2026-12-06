@@ -113,3 +113,10 @@ una línea por línea y sin contraseñas, para buscarlo por `ref`. No necesita l
 
 `/onda/v1/activate` y `/onda/v1/eventos` (alta de cuentas y canales de eventos de la versión gestionada) dan
 `404 no_encontrado`: aquí las cuentas se crean en Dispatcharr.
+
+## Ampliarlo
+
+Una capa propia puede añadir rutas sin tocar este repo: una imagen `FROM ghcr.io/jlopez994/onda-hogar:<versión>` con sus
+módulos y un `CMD` que arranca `server.main(server.Extension(...))`. `Extension` trae `routes` (rutas POST de más, que no
+pisan las de aquí y pasan por el mismo límite, retardo y log), `setup(server)` (su estado al arrancar) y `measured`
+(ajustar las medidas de un origen antes de enseñarlas en `sources`). Sin capa, nada cambia: lo que no existe da 404.

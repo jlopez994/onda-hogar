@@ -263,11 +263,11 @@ class OndaTest(unittest.TestCase):
         )
         self.start_app(self.cfg)
 
-    def start_app(self, cfg: s.Config) -> None:
+    def start_app(self, cfg: s.Config, extension: s.Extension | None = None) -> None:
         if hasattr(self, "app"):
             self.app.shutdown()
             self.app.server_close()
-        self.app = s.make_server(cfg, host="127.0.0.1")
+        self.app = s.make_server(cfg, host="127.0.0.1", extension=extension)
         serve(self.app)
         self.base = f"http://127.0.0.1:{self.app.server_address[1]}"
 
@@ -938,6 +938,31 @@ class OndaTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(self.call("POST", path, {"username": "alice", "password": XC_USERS["alice"]})[:2],
                                  (404, {"error": "no_encontrado"}))
+
+    def test_una_extension_anade_rutas_post_sin_pisar_las_propias(self) -> None:
+        seen = []
+
+        def extra(srv, ip, raw):
+            seen.append((srv is self.app, json.loads(raw)))
+            return 200, {"extra": True}, "ok", "alice", "Pixel 8"
+        self.start_app(self.cfg, s.Extension(
+            routes={"/onda/v1/extra": extra, s.PATH_NOW: lambda *a: (418, {}, "pisada", "-", "-")},
+            setup=lambda srv: setattr(srv, "propio", srv.cfg.port),
+        ))
+        self.assertEqual(self.app.propio, 0)
+        with self.assertLogs("onda-home", level="INFO") as logs:
+            self.assertEqual(self.call("POST", "/onda/v1/extra", {"a": 1})[:2], (200, {"extra": True}))
+        self.assertEqual(seen, [(True, {"a": 1})])
+        self.assertIn("extra ip=127.0.0.1 user=alice", logs.output[0])
+        self.assertEqual(self.call("GET", "/onda/v1/extra")[:2], (405, {"error": "metodo_no_permitido"}))
+        self.assertEqual(self.call("POST", "/onda/v1/otra", {})[:2], (404, {"error": "no_encontrado"}))
+        self.assertEqual(self.now("alice", XC_USERS["alice"])[0], 200)
+        self.assertEqual(self.call("GET", s.PATH_HEALTH)[:2], (200, {"status": "ok", "hogar": 1, "version": "dev"}))
+
+    def test_una_extension_ajusta_las_medidas_de_los_origenes(self) -> None:
+        self.start_app(self.cfg, s.Extension(measured=lambda stats: {} if stats.get("source_fps") == 30 else stats))
+        found = {x["id"]: (x["resolution"], x["fps"]) for x in self.sources("alice", XC_USERS["alice"])[1]["sources"]}
+        self.assertEqual((found[15], found[10]), ((None, None), ("1920x1080", 50.0)))
 
     def test_cors_para_la_app_web_de_la_tele(self) -> None:
         # Corre en file://: necesita leer las respuestas (también los errores) y mandar JSON.
