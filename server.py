@@ -26,9 +26,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import deque
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import MappingProxyType
 
 import grabaciones
 import mando
@@ -53,6 +54,8 @@ PATH_REMOTE_TV = "/onda/v1/mando/tele"
 PATH_REMOTE_TVS = "/onda/v1/mando/teles"
 PATH_REMOTE_ORDER = "/onda/v1/mando/orden"
 REMOTE_PATHS = {PATH_REMOTE_TV: "tv", PATH_REMOTE_TVS: "tvs", PATH_REMOTE_ORDER: "order"}
+OWN_PATHS = frozenset((PATH_HEALTH, PATH_RELEASE, PATH_NOW, PATH_REPORT, PATH_SOURCES, PATH_SOURCE, PATH_SOURCE_FAVORITE,
+                       PATH_RECORDINGS, PATH_RECORD, PATH_RECORD_DELETE, PATH_RECORD_STOP, PATH_RECORD_KEEP, *REMOTE_PATHS))
 # El trozo de Dispatcharr (grabación en curso) o el del HLS rehecho de un .mkv.
 REC_SEGMENT_RE = re.compile(r"seg_\d{1,10}\.ts")
 MAX_RECORDING = 6 * 3600
@@ -525,8 +528,10 @@ def favorite_first(streams: list, favorite: int) -> list[int] | None:
     return [favorite] + [x for x in streams if x != favorite]
 
 
-def channel_sources(cfg: Config, uuid: str, channel: int, favorite: int | None = None) -> list[dict]:
-    """Orígenes del canal en su orden de failover, sin la carta ni los caducados. Nunca la URL (lleva credenciales)."""
+def channel_sources(cfg: Config, uuid: str, channel: int, favorite: int | None = None,
+                    measured: Callable[[dict], dict] = lambda stats: stats) -> list[dict]:
+    """Orígenes del canal en su orden de failover, sin la carta ni los caducados. Nunca la URL (lleva credenciales).
+    `measured`: Extension.measured."""
     detail = _admin(cfg, "GET", f"/proxy/ts/status/{urllib.parse.quote(uuid, safe='')}")
     streams = _admin(cfg, "GET", f"/api/channels/channels/{channel}/streams/")
     accounts = _admin(cfg, "GET", "/api/m3u/accounts/")
@@ -544,7 +549,7 @@ def channel_sources(cfg: Config, uuid: str, channel: int, favorite: int | None =
             continue
         acc_id = str(x.get("m3u_account"))
         account = by_id.get(acc_id)
-        stats = x.get("stream_stats") if isinstance(x.get("stream_stats"), dict) else {}
+        stats = measured(x.get("stream_stats") if isinstance(x.get("stream_stats"), dict) else {})
         out.append({
             "id": x.get("id"),
             # Los nombres traen superíndices (ᴿᴬᵂ, ᴴᴰ) y espacios dobles.
@@ -614,6 +619,7 @@ def now(cfg: Config, limiter: RateLimiter, side_limiter: RateLimiter, ip: str, r
 
 def sources(
     cfg: Config, limiter: RateLimiter, sources_limiter: RateLimiter, ip: str, raw: bytes, tv_users: Callable[[], set[str]] = set,
+    measured: Callable[[dict], dict] = lambda stats: stats,
 ) -> tuple[int, dict, str, str, str]:
     """Orígenes de un canal que ve el usuario o una tele del mando (de cualquier usuario: el móvil la maneja)."""
     (channel,) = _ids(raw, "channel")
@@ -627,7 +633,7 @@ def sources(
         except UpstreamError as e:  # sin la marca, la lista sigue valiendo para cambiar de origen
             log.warning("sources: favoritos ilegibles (%s)", e)
             favorite = None
-        found = channel_sources(c, uuid, channel, favorite)
+        found = channel_sources(c, uuid, channel, favorite, measured)
         return {"channel": channel, "sources": found}, f"ok({len(found)})"
     status, payload, result, user, device = _as_user(cfg, limiter, sources_limiter, ip, raw, act)
     return status, payload, f"{result} canal={channel or '-'}", user, device
@@ -1289,7 +1295,8 @@ class Handler(BaseHTTPRequestHandler):
                 "report", lambda ip, raw: report(self.server.cfg, self.server.limiter, self.server.report_limiter, ip, raw), MAX_REPORT_BODY,
             )
         elif path == PATH_SOURCES and method == "POST":
-            self._answer("sources", lambda ip, raw: sources(self.server.cfg, self.server.limiter, self.server.sources_limiter, ip, raw, self.server.remote.users))
+            srv = self.server
+            self._answer("sources", lambda ip, raw: sources(srv.cfg, srv.limiter, srv.sources_limiter, ip, raw, srv.remote.users, srv.extension.measured))
         elif path == PATH_SOURCE and method == "POST":
             self._answer("source", lambda ip, raw: source(self.server.cfg, self.server.limiter, self.server.source_limiter, ip, raw, self.server.remote.users))
         elif path == PATH_SOURCE_FAVORITE and method == "POST":
@@ -1317,8 +1324,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._arm(srv.cfg.request_deadline + srv.cfg.remote_wait)
             self._answer(f"mando_{what}", lambda ip, raw: remote(srv.cfg, srv.limiter, srv.remote_limiter, srv.good, ip, raw, srv.remote, what),
                          log_ok=what != "tv")
-        elif path in (PATH_HEALTH, PATH_RELEASE, PATH_NOW, PATH_REPORT, PATH_SOURCES, PATH_SOURCE,
-                      PATH_SOURCE_FAVORITE, PATH_RECORDINGS, PATH_RECORD, PATH_RECORD_DELETE, PATH_RECORD_STOP, PATH_RECORD_KEEP, *REMOTE_PATHS):
+        elif (decide := self.server.extension.routes.get(path)) is not None and method == "POST":
+            srv = self.server
+            self._answer(path.removeprefix("/onda/v1/"), lambda ip, raw: decide(srv, ip, raw))
+        elif path in OWN_PATHS or path in self.server.extension.routes:
             self._send(405, {"error": "metodo_no_permitido"})
         else:
             self._send(404, {"error": "no_encontrado"})
@@ -1377,6 +1386,25 @@ class Handler(BaseHTTPRequestHandler):
         self._send(status, payload, headers)
 
 
+@dataclass(frozen=True)
+class Extension:
+    """Lo que añade una capa propia que arranca con main(Extension(...)); por defecto, nada (docs/api.md, «Ampliarlo»)."""
+    # Rutas POST de /onda/v1/ que no son de aquí: ruta -> decide(server, ip, cuerpo), como un decide de Handler._answer.
+    # No pueden coincidir con las propias. Credenciales y límite los pone cada decide, p. ej. con _as_user.
+    routes: Mapping[str, Callable[["Server", str, bytes], tuple[int, dict, str, str, str]]] = field(default_factory=dict)
+    # Al final de make_server: su estado, o cambiar server.rules antes de que main arranque su hilo.
+    setup: Callable[["Server"], None] = lambda server: None
+    # Las medidas de Dispatcharr de un origen (stream_stats) antes de enseñarlas en sources.
+    measured: Callable[[dict], dict] = lambda stats: stats
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "routes", MappingProxyType(dict(self.routes)))  # lo validado no cambia después
+        # Fuera de /onda/v1/ no tendrían CORS, y bajo el diferido, las grabaciones o una propia nunca se alcanzarían.
+        if bad := [p for p in self.routes
+                   if not p.startswith("/onda/v1/") or p.startswith((PATH_TIMESHIFT, PATH_RECORDING)) or p in OWN_PATHS]:
+            raise ValueError(f"rutas de la extensión no válidas: {bad}")
+
+
 class Server(ThreadingHTTPServer):
     """ThreadingHTTPServer con tope de conexiones simultáneas: las que sobran se cierran sin atender."""
 
@@ -1407,7 +1435,8 @@ class Server(ThreadingHTTPServer):
         super().server_close()
 
 
-def make_server(cfg: Config, host: str = "0.0.0.0", limiter: RateLimiter | None = None) -> Server:
+def make_server(cfg: Config, host: str = "0.0.0.0", limiter: RateLimiter | None = None,
+                extension: Extension | None = None) -> Server:
     server = Server((host, cfg.port), Handler, cfg.max_connections)
     server.cfg = cfg
     server.limiter = limiter or RateLimiter(cfg.rate_max, cfg.rate_window)
@@ -1428,10 +1457,12 @@ def make_server(cfg: Config, host: str = "0.0.0.0", limiter: RateLimiter | None 
         keep=timedelta(hours=cfg.rules_keep_hours), watching=server.recordings.watching,
         older=timedelta(days=cfg.recordings_keep_days) if cfg.recordings_keep_days > 0 else None,
     )
+    server.extension = extension or Extension()
+    server.extension.setup(server)
     return server
 
 
-def main() -> None:
+def main(extension: Extension | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", stream=sys.stdout)
     cfg = Config.from_env()
     log.info("onda-home %s escuchando en :%d, dispatcharr=%s", cfg.version, cfg.port, cfg.dispatcharr_url)
@@ -1443,7 +1474,7 @@ def main() -> None:
         timeshift.clean_dir(cfg.grabaciones_dir)  # troceos de antes del reinicio, quizá a medias
     except OSError as e:
         log.error("grabaciones sin carpeta %s: %s", cfg.grabaciones_dir, e)
-    server = make_server(cfg)
+    server = make_server(cfg, extension=extension)
     if cfg.api_key:  # sin la clave de admin no hay grabaciones que borrar
         threading.Thread(target=server.rules.loop, daemon=True).start()
     server.serve_forever()

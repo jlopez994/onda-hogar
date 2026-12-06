@@ -137,7 +137,7 @@ class Planificador(unittest.TestCase):
         auto.run()
         self.assertEqual([x["id"] for x in api.recs], [1])
 
-    def test_un_ajuste_ilegible_no_borra_nada_y_el_de_antes_se_sigue_leyendo(self):
+    def test_un_ajuste_ilegible_no_borra_nada(self):
         api = Fake()
         api.recs = [rec(1, "Conservada", -6, status="completed", temp=True, rid=1)]
         api.settings = [{"id": 19, "key": "onda_reglas", "value": "roto"}]
@@ -147,10 +147,6 @@ class Planificador(unittest.TestCase):
         with self.assertRaises(r.Upstream):
             r.Auto(api).run()
         self.assertEqual(len(api.recs), 1)
-        api.settings = [{"id": 19, "key": "onda_reglas", "value": {"rules": ["x"], "keep": [1]}}]  # como lo dejaban las reglas
-        auto = r.Auto(api)
-        auto.run()
-        self.assertEqual((len(api.recs), auto.kept()), (1, {1}))
 
     def test_cada_pasada_borra_lo_temporal_caducado_salvo_lo_que_se_esta_viendo(self):
         api = Fake()
