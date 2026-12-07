@@ -184,8 +184,12 @@ class Organizer:
     filtro de medidas de la extensión. OSError al crearlo si su carpeta no se puede escribir."""
 
     def __init__(self, api: Callable, folder: str, rules_path: str, hour: int, favorites: Callable[[], dict],
-                 measured: Callable[[dict], dict] = lambda stats: stats, clock: Callable[[], float] = time.time) -> None:
+                 measured: Callable[[dict], dict] = lambda stats: stats, clock: Callable[[], float] = time.time,
+                 switched: Callable[[str], None] = lambda uuid: None) -> None:
         self._api, self._folder, self._rules_path, self.hour = api, folder, rules_path, hour
+        # `switched(uuid)`: un canal que se ve cambió de origen sin pedirlo nadie (el diferido lo relanza).
+        self._switched = switched
+        self._playing: dict[str, object] = {}
         self._path = os.path.join(folder, STATE_FILE)
         self._favorites, self._measured, self._clock = favorites, measured, clock
         self._lock = threading.Lock()
@@ -391,6 +395,16 @@ class Organizer:
         if not isinstance(channels, list):
             raise ValueError("estado inesperado")
         now = self._clock()
+        playing = {str(c["channel_id"]): c.get("stream_id") for c in channels if isinstance(c, dict) and c.get("channel_id")}
+        with self._lock:
+            # Los elegidos con /source ya los avisó él al momento.
+            moved = [u for u, sid in playing.items() if self._playing.get(u, sid) != sid and (u, sid) not in self._chosen]
+            self._playing = playing
+        for uuid in moved:
+            try:
+                self._switched(uuid)
+            except Exception as e:  # noqa: BLE001 - el aviso al diferido no puede parar la muestra
+                log.warning("organizador: no se pudo avisar del cambio de origen de %s: %s", uuid, e)
         with self._lock:
             self._chosen = {k: t for k, t in self._chosen.items() if t > now}
             self.state["origenes"], self._runs, switched = origenes.observe(

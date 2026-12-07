@@ -228,6 +228,24 @@ class Muestras(Base):
         self.assertEqual(api.channels[1]["streams"], [1, 2, 9])
         self.assertNotIn("fallos", o.state["origenes"].get("1", {}))
 
+    def test_avisa_al_diferido_de_un_cambio_por_fallo_pero_no_del_pedido_a_mano(self):
+        api = FakeApi([ch(1, "Uno", [1, 2, 9])], [s(1, "UNO"), s(2, "UNO", account=2), s(9, "Carta", is_custom=True)])
+        t, moved = [1000.0], []
+        o = self.make(api, clock=lambda: t[0])
+        o._switched = moved.append
+        api.status = {"channels": [{"channel_id": "uuid-1", "stream_id": 1, "state": "active", "started_at": 990.0}]}
+        o.sample()
+        self.assertEqual(moved, [])  # el primero que se ve no es un cambio
+        t[0] += 15
+        api.status["channels"][0]["stream_id"] = 2
+        o.sample()
+        self.assertEqual(moved, ["uuid-1"])
+        o.chosen("uuid-1", 9)
+        t[0] += 15
+        api.status["channels"][0]["stream_id"] = 9
+        o.sample()
+        self.assertEqual(moved, ["uuid-1"])  # /source ya avisó al momento
+
     def test_no_sube_nada_en_canales_automaticos_ni_ignorados(self):
         api = FakeApi([ch(1, "Auto", [1, 2], auto_created=True), ch(150, "Evento", [1, 2])],
                       [s(1, "UNO"), s(2, "UNO", account=2)])

@@ -312,6 +312,22 @@ class TimeshiftTest(unittest.TestCase):
         self.assertEqual(out.count("timeshift reinicio"), timeshift.RESTARTS_MAX)
         self.assertIn("motivo=ffmpeg_caido", out)
 
+    def test_cambio_de_origen_corta_ffmpeg_y_lo_relanza_en_la_misma_lista_sin_contar_caida(self) -> None:
+        with mock.patch.object(timeshift, "SWITCH_DELAY", 0.4), self.assertLogs("onda-home", level="INFO") as logs:
+            token = self.token(stream=1)
+            self.assertEqual(self.playlist(token)[0], 200)
+            self.assertEqual(self.app.sessions.source_changed(1), 1)
+            self.assertEqual(self.app.sessions.source_changed(2), 0)  # otro canal: nada
+            self.assertEqual(len(self.calls_when(1, limit=0.2)), 1)  # aún no: el búfer tiene el origen anterior
+            calls = self.calls_when(2)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("append_list+discont_start", " ".join(calls[1]))
+        self.assertEqual(self.playlist(token)[0], 200)
+        out = "\n".join(logs.output)
+        self.assertIn("timeshift cambio de origen user=alice canal=1", out)
+        self.assertNotIn("timeshift reinicio", out)
+        self.assertEqual(self.app.sessions.get(token).restarts, [])
+
     def test_al_relanzar_salta_lo_ya_escrito(self) -> None:
         d = pathlib.Path(self.tmp.name) / "salto"
         d.mkdir()

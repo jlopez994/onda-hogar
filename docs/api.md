@@ -49,7 +49,10 @@ reconocer un servidor Onda Hogar (onda-web, `docs/hogar.md`).
 - `POST /onda/v1/sources` `+ {channel}` → `200 {"channel","sources":[{id,name,provider,resolution,fps,current,busy,favorite}]}`,
   o `404 no_lo_estas_viendo`. Los orígenes del canal, en su orden de failover.
 - `POST /onda/v1/source` `+ {channel,source}` → `200 {"ok":true,"source"}`, `409 ocupado` u `409 origen_no_valido`.
-  Cambia el origen del canal **para todos los que lo ven**.
+  Cambia el origen del canal **para todos los que lo ven**. El diferido de ese canal corta su ffmpeg y lo relanza a
+  los ~6 s en la misma lista, tras un `#EXT-X-DISCONTINUITY` (el origen nuevo puede traer otro códec o audio): la
+  app no tiene que hacer nada, ni reabrir. Lo mismo cuando Dispatcharr cambia solo de origen, en cuanto lo ve el
+  organizador (cada 15 s).
 - `POST /onda/v1/source/favorite` `+ {channel,source,favorite}` → `200 {"ok":true,"source","favorite"}` u
   `409 origen_no_valido`. Marca (`true`) o quita (`false`) el origen favorito del canal, uno por canal y para toda la
   casa, guardado en el ajuste `onda_favoritos` de Dispatcharr. Al marcarlo pasa a ser el primero del canal (la carta
