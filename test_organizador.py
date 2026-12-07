@@ -263,7 +263,7 @@ VECTOR = {"enabled": True, "reason": None, "running": False, "task": None,
                         "date": "2026-12-07", "matched": 56,
                         "moves": [{"channel": "M+ Vamos", "from": 50, "to": 11, "dial": True},
                                   {"channel": "M+ Ellas V", "from": 66, "to": 67, "dial": False}]},
-          "undo": {"at": "2026-12-06T20:00:00Z", "template": "Movistar Plus+", "channels": 2},
+          "undo": {"at": "2026-12-06T20:00:00Z", "template": "Movistar Plus+", "channels": 2, "failed": False},
           "last": {"at": "2026-12-07T04:00:05Z", "manual": False, "failed": False, "reordered": 12, "icons": 3, "cleaned": 1},
           "next": "2026-12-08T04:00:00Z",
           "changes": [{"at": "2026-12-07T21:14:30Z", "channel": "Canal Uno", "source": "XX: UNO HD"}]}
@@ -504,7 +504,12 @@ class Numerar(Base):
         self.assertEqual(self.numbers(), {"M+ Vamos": 11, "Otro": 12, "LA 1": 1.0})
         self.assertIsNone(self.o.summary()["numbering"])
         self.assertEqual(self.o.summary()["undo"]["channels"], 2)
-        self.assertEqual(org.load_state(self.o._path)["numeracion"]["antes"]["1"], {"uuid": "uuid-1", "numero": 50.0})
+        self.assertEqual(org.load_state(self.o._path)["numeracion"]["antes"]["1"], {"uuid": "uuid-1", "a": 11, "numero": 50.0})
+        p2 = self.preview()  # ya numerado: sin movimientos, confirmarlo no pierde el deshacer
+        self.assertEqual(p2["moves"], [])
+        self.o.start("number", p2["id"])
+        wait(self.o)
+        self.assertEqual(self.o.summary()["undo"]["channels"], 2)
         with self.assertLogs("onda-home", "INFO"):
             self.o.start("number_undo")
             wait(self.o)
@@ -525,16 +530,35 @@ class Numerar(Base):
         self.assertEqual([m["channel"] for m in self.o.summary()["numbering"]["moves"]], ["M+ Vamos"])
         self.assertIsNone(self.o.summary()["undo"])
 
-    def test_deshacer_no_toca_un_canal_que_ya_no_es_el_mismo(self):
+    def test_deshacer_no_toca_un_canal_que_ya_no_es_el_mismo_ni_uno_cambiado_despues(self):
         p = self.preview()
         with self.assertLogs("onda-home", "INFO"):
             self.o.start("number", p["id"])
             wait(self.o)
         self.api.channels[2]["uuid"] = "otro-uuid"  # se borró y su id es ahora de otro canal
+        self.api.channels[1]["channel_number"] = 40.0  # lo movieron a mano después
         with self.assertLogs("onda-home", "INFO"):
             self.o.start("number_undo")
             wait(self.o)
-        self.assertEqual(self.numbers(), {"M+ Vamos": 50.0, "Otro": 12, "LA 1": 1.0})
+        self.assertEqual(self.numbers(), {"M+ Vamos": 40.0, "Otro": 12, "LA 1": 1.0})
+
+    def test_deshacer_que_falla_lo_ve_la_app(self):
+        p = self.preview()
+        with self.assertLogs("onda-home", "INFO"):
+            self.o.start("number", p["id"])
+            wait(self.o)
+        real = self.api.__call__
+        self.o._api = lambda m, path, body=None: (_ for _ in ()).throw(OSError("caído")) if m == "PATCH" else real(m, path, body)
+        with self.assertLogs("onda-home", "ERROR"):
+            self.o.start("number_undo")
+            wait(self.o)
+        self.assertEqual((self.o.summary()["undo"]["failed"], self.o.summary()["undo"]["channels"]), (True, 2))
+
+    def test_un_canal_fijado_con_numero_no_se_mueve(self):
+        o = self.make(self.api, '[[canal]]\nnombre = "Otro"\nnumero = 11\n', clock=lambda: self.t[0])
+        o.start("number_preview")
+        wait(o)
+        self.assertEqual(o.summary()["numbering"]["moves"], [])  # el 11 es de «Otro»: «M+ Vamos» no va
 
 
 class Configuracion(Base):

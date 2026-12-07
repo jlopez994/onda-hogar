@@ -123,7 +123,8 @@ def load_state(path: str) -> dict:
             "encendido": data.get("encendido") is not False,
             # Los números de antes de la última numeración, para deshacerla: {id: {uuid, numero}}.
             "numeracion": n if isinstance(n := data.get("numeracion"), dict) and _num(n.get("at"))
-            and isinstance(n.get("antes"), dict) else None,
+            and isinstance(n.get("plantilla"), str) and isinstance(n.get("antes"), dict)
+            and all(isinstance(x, dict) for x in n["antes"].values()) else None,
             "ultima": data.get("ultima") if isinstance(data.get("ultima"), dict) and _num(data["ultima"].get("at")) else None,
             "cambios": [x for x in data.get("cambios") or [] if isinstance(x, dict) and _num(x.get("at"))][:CHANGES_KEPT]}
 
@@ -157,7 +158,8 @@ def summary(state: dict, now: float, hour: int, task: str | None, preview: dict 
         "enabled": state["encendido"], "reason": None, "running": task is not None, "task": task,
         "preview": preview and {**preview, "at": _iso(preview["at"])},
         "numbering": numbering and {**numbering, "at": _iso(numbering["at"])},
-        "undo": undo and {"at": _iso(undo["at"]), "template": undo["plantilla"], "channels": len(undo["antes"])},
+        "undo": undo and {"at": _iso(undo["at"]), "template": undo["plantilla"], "channels": len(undo["antes"]),
+                          "failed": bool(undo.get("fallo"))},
         "last": last and {"at": _iso(last["at"]), "manual": bool(last.get("a_mano")), "failed": bool(last.get("fallo")),
                           **{k: int(last.get(v) or 0) for k, v in (("reordered", "ordenados"), ("icons", "iconos"),
                                                                     ("cleaned", "limpiados"))}},
@@ -301,11 +303,15 @@ class Organizer:
                     with self._lock:
                         self.numbering = {**p, "failed": False, "at": self._clock()}
                     return
+                if not moves:  # nada que mover: el deshacer de la anterior sigue valiendo
+                    with self._lock:
+                        self.numbering = None
+                    return
                 channels = {c["id"]: c for c in self._list("/api/channels/channels/")}
                 with self._lock:
                     self.state["numeracion"] = {
                         "at": self._clock(), "plantilla": numeracion.PLANTILLA.NOMBRE,
-                        "antes": {str(m["id"]): {"uuid": channels[m["id"]].get("uuid"),
+                        "antes": {str(m["id"]): {"uuid": channels[m["id"]].get("uuid"), "a": m["to"],
                                                  "numero": channels[m["id"]].get("channel_number")} for m in moves}}
                 self.save()
                 for m in moves:
@@ -322,13 +328,15 @@ class Organizer:
             self._pass.release()
 
     def _number_undo(self) -> None:
-        """Devuelve a su número de antes los canales que movió la última numeración y siguen siendo los mismos."""
+        """Devuelve a su número de antes los canales que movió la última numeración, si siguen siendo los mismos y en el
+        número que les puso (uno cambiado después, a mano o de noche, se queda como está). Si falla, `undo.failed`."""
         try:
             with self._lock:
                 undo = self.state["numeracion"]
             try:
-                alive = {str(c["id"]): c.get("uuid") for c in self._list("/api/channels/channels/")}
-                back = [(cid, old) for cid, old in undo["antes"].items() if alive.get(cid) == old.get("uuid")]
+                now = {str(c["id"]): c for c in self._list("/api/channels/channels/")}
+                back = [(cid, old) for cid, old in undo["antes"].items() if (c := now.get(cid))
+                        and c.get("uuid") == old.get("uuid") and clasificar.number(c) == old.get("a")]
                 for cid, old in back:
                     self._api("PATCH", f"/api/channels/channels/{cid}/", {"channel_number": old.get("numero")})
                 log.info("organizador: deshecha la numeración de %d canales", len(back))
@@ -337,6 +345,10 @@ class Organizer:
                 self.save()
             except Exception as e:
                 log.error("organizador: deshacer la numeración ha fallado: %s", e)
+                with self._lock:
+                    if self.state["numeracion"]:
+                        self.state["numeracion"] = {**self.state["numeracion"], "fallo": True}
+                self.save()
         finally:
             self._task = None
             self._pass.release()

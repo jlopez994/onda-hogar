@@ -29,10 +29,13 @@ def plan(channels: list[dict], dials: tuple, rules: Rules) -> list[dict]:
     """Movimientos {id, name, from, to} para dejar los canales con los números de `dials` ((dial, nombres), …).
 
     El canal de cada dial va a él; si dos casan con el mismo dial, ninguno. Uno que estaba en un dial que se queda otro
-    sube al primer número libre por encima del suyo. Nunca toca los automáticos ni los de `ignorar`, ni usa sus números."""
-    mine = [c for c in channels if not c.get("auto_created") and not rules.ignored(c)]
+    sube al primer número libre por encima del suyo. Nunca toca los automáticos, los de `ignorar` ni los que fija un
+    `[[canal]]` con `numero` (la noche los volvería a poner), ni usa sus números."""
+    pinned = {f.name for f in rules.fixed if f.number}
+    mine = [c for c in channels if not c.get("auto_created") and not rules.ignored(c) and c.get("name") not in pinned]
     mine_ids = {c["id"] for c in mine}
-    blocked = {n for c in channels if c["id"] not in mine_ids and (n := _exact(c)) is not None}
+    blocked = {n for c in channels if c["id"] not in mine_ids and (n := _exact(c)) is not None} | {
+        f.number for f in rules.fixed if f.number}
     by_key: dict[str, list[dict]] = {}
     for c in mine:
         by_key.setdefault(key(c.get("name") or ""), []).append(c)

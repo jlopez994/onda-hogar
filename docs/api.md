@@ -188,7 +188,7 @@ tests de las apps):
                "date": "2026-12-07", "matched": 56,
                "moves": [{"channel": "M+ Vamos", "from": 50, "to": 11, "dial": true},
                          {"channel": "M+ Ellas V", "from": 66, "to": 67, "dial": false}]},
- "undo": {"at": "2026-12-06T20:00:00Z", "template": "Movistar Plus+", "channels": 2},
+ "undo": {"at": "2026-12-06T20:00:00Z", "template": "Movistar Plus+", "channels": 2, "failed": false},
  "last": {"at": "2026-12-07T04:00:05Z", "manual": false, "failed": false, "reordered": 12, "icons": 3, "cleaned": 1},
  "next": "2026-12-08T04:00:00Z",
  "changes": [{"at": "2026-12-07T21:14:30Z", "channel": "Canal Uno", "source": "XX: UNO HD"}]}
@@ -222,11 +222,13 @@ sin orígenes e iconos suyos sin usar), o `failed`. `next`, la próxima noche (`
   dial, y `moves`, cada canal que cambia de número (`from` → `to`). Con `dial: true` va a su dial; con `false` es uno que
   ocupaba un dial que se queda otro, y sube al primer número libre por encima del suyo. Un canal casa por su nombre
   normalizado, con los alias de la plantilla o con un «1» de más; si dos casan con el mismo dial, ninguno va. El dial 9
-  es la autonómica: va la única que haya. Nunca toca los canales automáticos ni los de `ignorar`, ni usa sus números.
+  es la autonómica: va la única que haya. Nunca toca los canales automáticos, los de `ignorar` ni los que fija un
+  `[[canal]]` con `numero`, ni usa sus números. Sin nada que mover, confirmarla no escribe nada.
   Después `{"action":"number","id":"<numbering.id>"}` lo aplica en segundo plano, con las mismas reglas de caducidad y de
   plan cambiado que reagrupar (`409 vista_previa_caducada`).
 - Antes de numerar guarda los números de antes; `undo` dice de cuándo y cuántos canales (`null` si no hay nada que
-  deshacer). `{"action":"number_undo"}` los devuelve, salvo los canales que ya no son los mismos;
+  deshacer). `{"action":"number_undo"}` los devuelve, salvo los canales que ya no son los mismos o que ya no están en el
+  número que les puso (los cambiados después se quedan); si falla, `undo.failed` y se puede reintentar.
   `409 nada_que_deshacer` si no hay ninguna numeración guardada.
 
 De noche lo hecho a mano manda: nunca repone un origen que se quitó a mano de un canal ni cambia el nombre, el número o
