@@ -835,19 +835,20 @@ def admin_login(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimiter, i
 
 def admin_organizer(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimiter, ip: str, raw: bytes, secure: bool,
                     adm: "admin.Admin | None", org: "organizador.Organizer | None", off: str) -> tuple[int, dict, str, str, str]:
-    """Estado del organizador y sus acciones: `run`, `enabled`, `preview` y `regroup` (docs/api.md)."""
+    """Estado del organizador y sus acciones: `run`, `enabled`, `preview`, `regroup`, `number_preview`, `number` y
+    `number_undo` (docs/api.md)."""
     def act(c: Config, user: str, device: str, data: dict) -> tuple[dict, str]:
         action = data.get("action")
-        if action not in (None, "run", "enabled", "preview", "regroup") \
+        if action not in (None, "run", "enabled", "preview", "regroup", "number_preview", "number", "number_undo") \
                 or (action == "enabled" and type(data.get("value")) is not bool) \
-                or (action == "regroup" and not isinstance(data.get("id"), str)):
+                or (action in ("regroup", "number") and not isinstance(data.get("id"), str)):
             raise Rejected(400, "peticion_invalida")
         if org is None:
             if action is not None:
                 raise Rejected(409, "organizador_apagado")
-            return {"enabled": False, "reason": off, "running": False, "task": None, "preview": None, "last": None,
-                    "next": None, "changes": []}, f"off({off})"
-        if action in ("run", "preview", "regroup"):
+            return {"enabled": False, "reason": off, "running": False, "task": None, "preview": None, "numbering": None,
+                    "undo": None, "last": None, "next": None, "changes": []}, f"off({off})"
+        if action in ("run", "preview", "regroup", "number_preview", "number", "number_undo"):
             try:
                 org.start(action, data.get("id"))
             except organizador.Busy:
@@ -856,6 +857,8 @@ def admin_organizer(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimite
                 raise Rejected(409, "recien_ordenado") from None
             except organizador.Stale:
                 raise Rejected(409, "vista_previa_caducada") from None
+            except organizador.NothingToUndo:
+                raise Rejected(409, "nada_que_deshacer") from None
         elif action == "enabled":
             try:
                 org.set_enabled(data["value"])

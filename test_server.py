@@ -657,7 +657,8 @@ class OndaTest(unittest.TestCase):
     def test_organizador_apagado_en_el_servidor(self) -> None:
         self.with_admin()
         self.assertEqual(self.org(self.token()), (200, {"enabled": False, "reason": "apagado_en_servidor", "running": False,
-                                                       "task": None, "preview": None, "last": None, "next": None, "changes": []}))
+                                                       "task": None, "preview": None, "numbering": None, "undo": None,
+                                                       "last": None, "next": None, "changes": []}))
         self.assertEqual(self.org(self.token(), action="preview"), (409, {"error": "organizador_apagado"}))
 
     def test_organizador_acciones(self) -> None:
@@ -666,17 +667,21 @@ class OndaTest(unittest.TestCase):
         tok = self.token()
         self.app.organizer = org = mock.Mock(summary=lambda: {"enabled": True})
         self.assertEqual(self.org(tok), (200, {"enabled": True}))
-        for action, args in (("run", ("run", None)), ("preview", ("preview", None))):
+        for action, args in (("run", ("run", None)), ("preview", ("preview", None)),
+                             ("number_preview", ("number_preview", None)), ("number_undo", ("number_undo", None))):
             self.assertEqual(self.org(tok, action=action), (200, {"enabled": True}))
             org.start.assert_called_with(*args)
         self.assertEqual(self.org(tok, action="regroup", id="abc")[0], 200)
         org.start.assert_called_with("regroup", "abc")
+        self.assertEqual(self.org(tok, action="number", id="def")[0], 200)
+        org.start.assert_called_with("number", "def")
         self.assertEqual(self.org(tok, action="enabled", value=False)[0], 200)
         org.set_enabled.assert_called_once_with(False)
-        for bad in ({"action": "borrar"}, {"action": "enabled"}, {"action": "enabled", "value": "no"}, {"action": "regroup"}):
+        for bad in ({"action": "borrar"}, {"action": "enabled"}, {"action": "enabled", "value": "no"}, {"action": "regroup"},
+                    {"action": "number"}):
             self.assertEqual(self.org(tok, **bad), (400, {"error": "peticion_invalida"}))
         for exc, error in ((organizador.Busy, "ocupado"), (organizador.TooSoon, "recien_ordenado"),
-                           (organizador.Stale, "vista_previa_caducada")):
+                           (organizador.Stale, "vista_previa_caducada"), (organizador.NothingToUndo, "nada_que_deshacer")):
             org.start.side_effect = exc
             self.assertEqual(self.org(tok, action="run"), (409, {"error": error}))
         org.set_enabled.side_effect = OSError("lleno")
