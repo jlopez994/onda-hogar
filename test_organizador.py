@@ -331,6 +331,7 @@ class Mando(Base):
         o = self.make(api, clock=lambda: ts(2026, 12, 7, 12))
         o.state["origenes"] = {"1": {"s": 100.0}}
         o.nightly()
+        o.state["noche"] = ""  # como si una a mano hubiera fallado tras rebajar
         o.nightly()
         self.assertEqual(o.state["origenes"]["1"]["s"], 90.0)
 

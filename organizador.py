@@ -76,6 +76,7 @@ def load_state(path: str) -> dict:
             "iconos": [x for x in data.get("iconos") or [] if type(x) is int],
             "iconos_epg": [x for x in data.get("iconos_epg") or [] if type(x) is int],
             "noche": data.get("noche") if isinstance(data.get("noche"), str) else "",
+            "rebaja": data.get("rebaja") if isinstance(data.get("rebaja"), str) else "",
             "encendido": data.get("encendido") is not False,
             "ultima": data.get("ultima") if isinstance(data.get("ultima"), dict) and _num(data["ultima"].get("at")) else None,
             "cambios": [x for x in data.get("cambios") or [] if isinstance(x, dict) and _num(x.get("at"))][:CHANGES_KEPT]}
@@ -218,7 +219,7 @@ class Organizer:
             self._chosen = {k: t for k, t in self._chosen.items() if t > now}
             self.state["origenes"], self._runs, switched = origenes.observe(
                 self.state["origenes"], self._runs, channels, now, set(self._chosen), self._measured)
-        # Durante una pasada no: la escribiría encima con el orden que leyó al empezar, que ya cuenta este fallo.
+        # Durante una pasada no: la escribiría encima con el orden que leyó al empezar. El fallo queda medido para la próxima.
         if not self.state["encendido"] or self._pass.locked():
             return
         for uuid, sid in switched:
@@ -267,8 +268,9 @@ class Organizer:
             raise ValueError(f"la lista de streams no trae {len(missing)} que usan los canales: hoy no se toca nada")
         night = datetime.fromtimestamp(self._clock(), timezone.utc).date().isoformat()
         with self._lock:
-            # Una pasada a mano el mismo día no vuelve a rebajar lo medido.
-            self.state["origenes"] = origenes.nightly(self.state["origenes"], set(by_id), self.state["noche"] != night)
+            # Lo medido se rebaja una vez al día, aunque haya más pasadas o una falle después.
+            self.state["origenes"] = origenes.nightly(self.state["origenes"], set(by_id), self.state["rebaja"] != night)
+            self.state["rebaja"] = night
             origins, known = self.state["origenes"], self.state["canales"]
         plan = clasificar.classify(channels, streams, groups, rules, known)
         if plan["ambiguous"]:
