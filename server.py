@@ -453,18 +453,21 @@ def _my_channels(cfg: Config, username: str, others: Sequence[str] = ()) -> dict
     ids, status = _parallel(lambda: _user_ids(cfg, {username, *others}), lambda: _admin(cfg, "GET", "/proxy/ts/status"))
     if username not in ids:
         raise UpstreamError("usuario no encontrado")
-    uids = set(ids.values())
+    uids = {str(v) for v in ids.values()}
+    own = str(ids[username])
     channels = status.get("channels") if isinstance(status, dict) else None
     if not isinstance(channels, list):
         raise UpstreamError("estado inesperado")
-    mine = {}
+    mine, theirs = {}, {}
     for ch in channels:
         if not isinstance(ch, dict) or not ch.get("channel_id"):
             continue
-        outputs = sorted({str(c.get("output_format")) for c in ch.get("clients") or [] if isinstance(c, dict) and str(c.get("user_id")) in uids})
-        if outputs:
-            mine[str(ch["channel_id"])] = outputs
-    return mine
+        clients = [c for c in ch.get("clients") or [] if isinstance(c, dict) and str(c.get("user_id")) in uids]
+        if clients:
+            # Los del propio usuario primero: quien corta la lista (MAX_NOW_CHANNELS) no debe dejarlos fuera.
+            into = mine if any(str(c.get("user_id")) == own for c in clients) else theirs
+            into[str(ch["channel_id"])] = sorted({str(c.get("output_format")) for c in clients})
+    return {**mine, **theirs}
 
 
 def now_info(cfg: Config, username: str, deadline: float | None = None, others: Sequence[str] = ()) -> list[dict]:
