@@ -536,11 +536,11 @@ class Numerar(Base):
             self.o.start("number", p["id"])
             wait(self.o)
         self.api.channels[2]["uuid"] = "otro-uuid"  # se borró y su id es ahora de otro canal
-        self.api.channels[1]["channel_number"] = 40.0  # lo movieron a mano después
+        self.api.channels[1]["channel_number"] = 11.5  # lo movieron a mano después
         with self.assertLogs("onda-home", "INFO"):
             self.o.start("number_undo")
             wait(self.o)
-        self.assertEqual(self.numbers(), {"M+ Vamos": 40.0, "Otro": 12, "LA 1": 1.0})
+        self.assertEqual(self.numbers(), {"M+ Vamos": 11.5, "Otro": 12, "LA 1": 1.0})
 
     def test_deshacer_que_falla_lo_ve_la_app(self):
         p = self.preview()

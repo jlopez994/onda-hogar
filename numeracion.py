@@ -8,7 +8,7 @@ from clasificar import Rules, key
 PLANTILLA = plantilla_movistar
 
 
-def _exact(ch: dict) -> int | None:
+def exact(ch: dict) -> int | None:
     """El número del canal si es entero (un 5.1 no es el dial 5 ni se mueve)."""
     try:
         n = float(ch.get("channel_number"))
@@ -34,7 +34,7 @@ def plan(channels: list[dict], dials: tuple, rules: Rules) -> list[dict]:
     pinned = {f.name for f in rules.fixed if f.number}
     mine = [c for c in channels if not c.get("auto_created") and not rules.ignored(c) and c.get("name") not in pinned]
     mine_ids = {c["id"] for c in mine}
-    blocked = {n for c in channels if c["id"] not in mine_ids and (n := _exact(c)) is not None} | {
+    blocked = {n for c in channels if c["id"] not in mine_ids and (n := exact(c)) is not None} | {
         f.number for f in rules.fixed if f.number}
     by_key: dict[str, list[dict]] = {}
     for c in mine:
@@ -50,18 +50,18 @@ def plan(channels: list[dict], dials: tuple, rules: Rules) -> list[dict]:
 
     taken = set(target.values())
     stay = [c for c in mine if c["id"] not in target]
-    used = blocked | taken | {n for c in stay if (n := _exact(c)) is not None}
+    used = blocked | taken | {n for c in stay if (n := exact(c)) is not None}
     moves = []
-    for c in sorted((c for c in stay if _exact(c) in taken), key=_exact):
-        n = _exact(c) + 1
+    for c in sorted((c for c in stay if exact(c) in taken), key=exact):
+        n = exact(c) + 1
         while n in used or rules.ignored({"channel_number": n}):
             n += 1
         used.add(n)
-        moves.append({"id": c["id"], "name": c.get("name") or "", "from": _exact(c), "to": n, "dial": False})
+        moves.append({"id": c["id"], "name": c.get("name") or "", "from": exact(c), "to": n, "dial": False})
     by_id = {c["id"]: c for c in mine}
     for cid, dial in target.items():
-        if _exact(by_id[cid]) != dial:
-            old = _exact(by_id[cid])
+        if exact(by_id[cid]) != dial:
+            old = exact(by_id[cid])
             moves.append({"id": cid, "name": by_id[cid].get("name") or "", "to": dial, "dial": True,
                           "from": old if old is not None else by_id[cid].get("channel_number")})
     return sorted(moves, key=lambda m: m["to"])

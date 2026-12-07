@@ -124,7 +124,7 @@ def load_state(path: str) -> dict:
             # Los números de antes de la última numeración, para deshacerla: {id: {uuid, numero}}.
             "numeracion": n if isinstance(n := data.get("numeracion"), dict) and _num(n.get("at"))
             and isinstance(n.get("plantilla"), str) and isinstance(n.get("antes"), dict)
-            and all(isinstance(x, dict) for x in n["antes"].values()) else None,
+            and all(isinstance(x, dict) and type(x.get("a")) is int for x in n["antes"].values()) else None,
             "ultima": data.get("ultima") if isinstance(data.get("ultima"), dict) and _num(data["ultima"].get("at")) else None,
             "cambios": [x for x in data.get("cambios") or [] if isinstance(x, dict) and _num(x.get("at"))][:CHANGES_KEPT]}
 
@@ -336,7 +336,7 @@ class Organizer:
             try:
                 now = {str(c["id"]): c for c in self._list("/api/channels/channels/")}
                 back = [(cid, old) for cid, old in undo["antes"].items() if (c := now.get(cid))
-                        and c.get("uuid") == old.get("uuid") and clasificar.number(c) == old.get("a")]
+                        and c.get("uuid") == old.get("uuid") and numeracion.exact(c) == old.get("a")]
                 for cid, old in back:
                     self._api("PATCH", f"/api/channels/channels/{cid}/", {"channel_number": old.get("numero")})
                 log.info("organizador: deshecha la numeración de %d canales", len(back))
