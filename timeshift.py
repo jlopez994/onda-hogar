@@ -318,9 +318,8 @@ class Sessions:
         if sess.relaunch_at is not None:
             if now < sess.relaunch_at:
                 return None
-            if sess.proc.poll() is None:
+            if sess.proc is not None and sess.proc.poll() is None:  # el kill de source_changed lo deja muriendo
                 sess.proc.kill()
-                sess.proc.wait(5)
             sess.relaunch_at = sess.exited_at = None
             try:
                 self._spawn(sess, append=started)

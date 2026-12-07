@@ -719,6 +719,7 @@ def source(
             # Dispatcharr da 404 si al ir a cambiar ya no queda perfil libre: el hueco se ocupó tras mirarlo.
             if str(e).startswith("http 404 "):
                 raise Rejected(409, "ocupado") from None
+            switched(channel)  # sin respuesta pudo cambiarse igual; relanzar el diferido sin cambio solo cuesta unos segundos
             raise
         switched(channel)
         return {"ok": True, "source": wanted}, "ok"
