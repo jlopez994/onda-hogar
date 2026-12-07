@@ -453,27 +453,31 @@ def _my_channels(cfg: Config, username: str, others: Sequence[str] = ()) -> dict
     ids, status = _parallel(lambda: _user_ids(cfg, {username, *others}), lambda: _admin(cfg, "GET", "/proxy/ts/status"))
     if username not in ids:
         raise UpstreamError("usuario no encontrado")
-    uids = set(ids.values())
+    uids = {str(v) for v in ids.values()}
+    own = str(ids[username])
     channels = status.get("channels") if isinstance(status, dict) else None
     if not isinstance(channels, list):
         raise UpstreamError("estado inesperado")
-    mine = {}
+    mine, theirs = {}, {}
     for ch in channels:
         if not isinstance(ch, dict) or not ch.get("channel_id"):
             continue
-        outputs = sorted({str(c.get("output_format")) for c in ch.get("clients") or [] if isinstance(c, dict) and str(c.get("user_id")) in uids})
-        if outputs:
-            mine[str(ch["channel_id"])] = outputs
-    return mine
+        clients = [c for c in ch.get("clients") or [] if isinstance(c, dict) and str(c.get("user_id")) in uids]
+        if clients:
+            # Los del propio usuario primero: quien corta la lista (MAX_NOW_CHANNELS) no debe dejarlos fuera.
+            into = mine if any(str(c.get("user_id")) == own for c in clients) else theirs
+            into[str(ch["channel_id"])] = sorted({str(c.get("output_format")) for c in clients})
+    return {**mine, **theirs}
 
 
-def now_info(cfg: Config, username: str, deadline: float | None = None) -> list[dict]:
-    """Canales que está viendo el usuario, con lo que sirve para depurar. Nunca la URL del origen (lleva credenciales).
+def now_info(cfg: Config, username: str, deadline: float | None = None, others: Sequence[str] = ()) -> list[dict]:
+    """Canales que está viendo el usuario (o una tele del mando, `others`), con lo que sirve para depurar. Nunca la URL
+    del origen (lleva credenciales).
 
     `deadline` (time.monotonic): antes de cada consulta por canal se mira si cabe otra; si no, se devuelve lo que haya
     en vez de dejar que el plazo de la petición corte el socket sin respuesta.
     """
-    mine = _my_channels(cfg, username)
+    mine = _my_channels(cfg, username, others)
     if not mine:
         return []
     found = _admin(cfg, "POST", "/api/channels/channels/by-uuids/", {"uuids": list(mine)})
@@ -656,11 +660,14 @@ def _as_user(
     return (status[0] if status else 200), payload, result, username, device
 
 
-def now(cfg: Config, limiter: RateLimiter, side_limiter: RateLimiter, ip: str, raw: bytes) -> tuple[int, dict, str, str, str]:
+def now(
+    cfg: Config, limiter: RateLimiter, side_limiter: RateLimiter, ip: str, raw: bytes, tv_users: Callable[[], set[str]] = set,
+) -> tuple[int, dict, str, str, str]:
     deadline = time.monotonic() + cfg.request_deadline - 1
 
     def act(c: Config, user: str) -> tuple[dict, str]:
-        chans = now_info(c, user, deadline)
+        # Con las teles del mando de otro usuario: el mando enseña su señal, como deja cambiarles el origen.
+        chans = now_info(c, user, deadline, sorted(tv_users()))
         return {"channels": chans}, f"ok({len(chans)})"
     return _as_user(cfg, limiter, side_limiter, ip, raw, act)
 
@@ -1457,7 +1464,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path == PATH_RELEASE and method == "POST":
             self._release()
         elif path == PATH_NOW and method == "POST":
-            self._answer("now", lambda ip, raw: now(self.server.cfg, self.server.limiter, self.server.now_limiter, ip, raw))
+            srv = self.server
+            self._answer("now", lambda ip, raw: now(srv.cfg, srv.limiter, srv.now_limiter, ip, raw, srv.remote.users))
         elif path == PATH_REPORT and method == "POST":
             self._answer(
                 "report", lambda ip, raw: report(self.server.cfg, self.server.limiter, self.server.report_limiter, ip, raw), MAX_REPORT_BODY,

@@ -43,7 +43,8 @@ reconocer un servidor Onda Hogar (onda-web, `docs/hogar.md`).
   (emisión a la tele): al cambiar de canal emitiendo, la anterior ocuparía una conexión del proveedor unos segundos más.
   Corta todas las del usuario, no solo la de este aparato.
 - `POST /onda/v1/now` `{username,password,device}` → `200 {"channels":[…]}`. Información técnica de lo que ve el
-  usuario, para la pantalla de depuración: `channel`, `name`, `provider`, `source`, `source_index`, `source_count`,
+  usuario y las teles del mando (de cualquier usuario, como `sources`), para la pantalla de depuración y la señal de
+  la tele en el mando: `channel`, `name`, `provider`, `source`, `source_index`, `source_count`,
   `resolution`, `video_codec`, `fps`, `audio_codec`, `audio_channels`, `bitrate_kbps`, `ffmpeg_speed`, `uptime_s`,
   `state`, `outputs`. Nunca la URL del origen.
 - `POST /onda/v1/sources` `+ {channel}` → `200 {"channel","sources":[{id,name,provider,resolution,fps,current,busy,favorite}]}`,

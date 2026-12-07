@@ -428,6 +428,14 @@ class OndaTest(unittest.TestCase):
         _, body, _ = self.now("carol", XC_USERS["carol"])
         self.assertEqual(body, {"channels": []})
 
+    def test_now_incluye_lo_que_ve_una_tele_del_mando_de_otro_usuario(self) -> None:
+        self.assertEqual(self.now("carol", XC_USERS["carol"])[1], {"channels": []})
+        tele = {"username": "alice", "password": XC_USERS["alice"], "device": "tele", "kind": "androidtv", "state": {"channel": 1, "stats": {"via": "ts"}}}
+        self.assertEqual(self.call("POST", s.PATH_REMOTE_TV, tele)[0], 200)
+        _, body, _ = self.now("carol", XC_USERS["carol"])
+        self.assertIn("La 1", [c["name"] for c in body["channels"]])
+        self.assertNotIn("clave", json.dumps(body))
+
     def test_now_con_contrasena_mala_es_401_y_cuenta_en_el_limite_de_contrasenas(self) -> None:
         self.assertEqual(self.now("alice", "mala")[0], 401)
         for _ in range(4):
