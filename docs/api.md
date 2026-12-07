@@ -154,11 +154,12 @@ Horas en UTC. `last` es la última pasada (`null` si aún no hubo): canales reor
 (canales suyos sin orígenes e iconos suyos sin usar), o `failed`. `next`, la próxima noche (`null` si está apagado).
 `changes`, los últimos 20 orígenes que subieron tras un fallo, el más nuevo primero.
 
-- `{"action":"run"}` lanza ya la pasada de la noche en segundo plano y devuelve el estado con `running: true`. Cuenta
-  como la de hoy (UTC): antes de su hora, esa noche ya no se repite, y una segunda el mismo día no vuelve a rebajar lo
-  medido. `409 ocupado` si hay una en marcha; `409 recien_ordenado` si la última empezó hace menos de 15 min.
+- `{"action":"run"}` lanza ya la pasada de la noche en segundo plano y devuelve el estado con `running: true`. Si sale
+  bien cuenta como la de hoy (UTC): antes de su hora, esa noche ya no se repite, y una segunda el mismo día no vuelve a
+  rebajar lo medido. Mientras dura, un cambio por fallo no sube el origen: la pasada ya lo cuenta. `409 ocupado` si hay una en marcha; `409 recien_ordenado` si la última empezó hace menos de 15 min.
 - `{"action":"enabled","value":false|true}` lo apaga o enciende (en `estado.json`, sobrevive a reinicios). Apagado
-  sigue midiendo pero no escribe en Dispatcharr: ni la noche ni la subida tras un fallo. «Ordenar ahora» funciona igual.
+  sigue midiendo pero no escribe en Dispatcharr: ni la noche ni la subida tras un fallo. Sin noches tampoco se rebaja lo
+  medido. «Ordenar ahora» funciona igual.
 
 Sin organizador en el servidor contesta `200` con `enabled: false`, `reason` (`apagado_en_servidor` con `ORGANIZADOR=0`,
 `sin_carpeta` si su carpeta no se puede escribir) y lo demás vacío; las acciones dan `409 organizador_apagado`. Sin clave

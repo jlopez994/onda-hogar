@@ -172,14 +172,18 @@ class Organizer:
         """«Ordenar ahora»: la pasada de la noche en otro hilo. Busy o TooSoon si no toca."""
         if not self._pass.acquire(blocking=False):
             raise Busy
-        if not can_run(self.state["ultima"], self._clock()):
+        try:
+            with self._lock:
+                if not can_run(self.state["ultima"], self._clock()):
+                    raise TooSoon
+            threading.Thread(target=self._run, args=(True,), daemon=True).start()
+        except BaseException:
             self._pass.release()
-            raise TooSoon
-        threading.Thread(target=self._run, args=(True,), daemon=True).start()
+            raise
 
     def _run(self, manual: bool) -> None:
-        """Una pasada con `_pass` ya cogido; deja su resultado en `ultima`. La noche cuenta como hecha aunque falle: no
-        se reintenta en bucle."""
+        """Una pasada con `_pass` ya cogido; deja su resultado en `ultima`. La de la noche cuenta como hecha aunque falle
+        (no se reintenta en bucle); una a mano que falla no se la quita."""
         at = self._clock()
         try:
             try:
@@ -191,7 +195,8 @@ class Organizer:
                 last = {"at": at, "a_mano": manual, "fallo": True}
             with self._lock:
                 self.state["ultima"] = last
-                self.state["noche"] = datetime.fromtimestamp(at, timezone.utc).date().isoformat()
+                if not manual:
+                    self.state["noche"] = datetime.fromtimestamp(at, timezone.utc).date().isoformat()
         finally:
             self._pass.release()
         try:
@@ -213,7 +218,8 @@ class Organizer:
             self._chosen = {k: t for k, t in self._chosen.items() if t > now}
             self.state["origenes"], self._runs, switched = origenes.observe(
                 self.state["origenes"], self._runs, channels, now, set(self._chosen), self._measured)
-        if not self.state["encendido"]:
+        # Durante una pasada no: la escribiría encima con el orden que leyó al empezar, que ya cuenta este fallo.
+        if not self.state["encendido"] or self._pass.locked():
             return
         for uuid, sid in switched:
             try:

@@ -320,6 +320,11 @@ class Mando(Base):
         self.assertTrue(o.summary()["last"]["failed"])
         self.assertFalse(o._pass.locked())
         self.assertFalse(o.due())  # no se reintenta en bucle
+        o.state["noche"] = ""
+        o._pass.acquire()
+        with self.assertLogs("onda-home", "ERROR"):
+            o._run(True)
+        self.assertTrue(o.due())  # una a mano que falla no quita la noche
 
     def test_a_mano_el_mismo_dia_no_rebaja_otra_vez(self):
         api = FakeApi([ch(1, "Uno", [1])], [s(1, "UNO")])
@@ -342,6 +347,18 @@ class Mando(Base):
         o.sample()
         self.assertEqual(api.channels[1]["streams"], [1, 2])
         self.assertEqual(o.state["origenes"]["1"]["fallos"], 1)
+
+    def test_durante_una_pasada_no_sube_origenes(self):
+        api = FakeApi([ch(1, "Uno", [1, 2])], [s(1, "UNO"), s(2, "UNO", account=2)])
+        t = [1000.0]
+        o = self.make(api, clock=lambda: t[0])
+        api.status = {"channels": [{"channel_id": "uuid-1", "stream_id": 1, "state": "active", "started_at": 990.0}]}
+        o.sample()
+        o._pass.acquire()
+        t[0] += 15
+        api.status["channels"][0]["stream_id"] = 2
+        o.sample()
+        self.assertEqual((api.channels[1]["streams"], o.state["cambios"]), ([1, 2], []))
 
     def test_interruptor_que_no_se_puede_guardar_no_cambia(self):
         o = self.make(FakeApi([], []))
