@@ -204,26 +204,28 @@ class Noche(Base):
 
 class Muestras(Base):
     def test_el_elegido_a_mano_pasa_ya_a_primero_y_apagado_no_toca_nada(self):
-        api = FakeApi([ch(1, "Uno", [1, 2, 9])], [s(1, "UNO"), s(2, "UNO", account=2), s(9, "Carta", is_custom=True)])
+        api = FakeApi([ch(1, "Uno", [1, 2, 3, 9])], [s(1, "UNO"), s(2, "UNO", account=2), s(3, "UNO", account=3), s(9, "Carta", is_custom=True)])
         o = self.make(api)
         api.status = {"channels": []}
         o.promote("uuid-1", 2)
         self.assertTrue(o._wake.is_set())  # la muestra se despierta ya
         with self.assertLogs("onda-home", "INFO"):
             o.sample()
-        self.assertEqual(api.channels[1]["streams"], [2, 1, 9])
+        self.assertEqual(api.channels[1]["streams"], [2, 1, 3, 9])
         o.promote("uuid-1", 9)  # la carta no
-        o.sample()
-        self.assertEqual(api.channels[1]["streams"], [2, 1, 9])
-        o.promote("uuid-1", 1)  # dos seguidos: queda el último
-        o.promote("uuid-1", 2)
+        o.drain()
+        self.assertEqual(api.channels[1]["streams"], [2, 1, 3, 9])
+        o.promote("uuid-1", 1)  # dos seguidos, en su orden: queda primero el último
+        o.promote("uuid-1", 3)
         with self.assertLogs("onda-home", "INFO"):
-            o.sample()
-        self.assertEqual(api.channels[1]["streams"], [2, 1, 9])
-        o.state["encendido"] = False
-        o.promote("uuid-1", 1)
-        o.sample()
-        self.assertEqual(api.channels[1]["streams"], [2, 1, 9])
+            o.drain()  # sin muestra (si /proxy/ts/status falla, igual)
+        self.assertEqual(api.channels[1]["streams"], [3, 1, 2, 9])
+        o.promote("uuid-1", 2)
+        o.state["encendido"] = False  # apagado antes de subirlo: se tira, no se aplica al encender
+        o.drain()
+        o.state["encendido"] = True
+        o.drain()
+        self.assertEqual(api.channels[1]["streams"], [3, 1, 2, 9])
 
     def test_tras_un_cambio_por_fallo_el_nuevo_va_primero(self):
         api = FakeApi([ch(1, "Uno", [1, 2, 9])], [s(1, "UNO"), s(2, "UNO", account=2), s(9, "Carta", is_custom=True)])

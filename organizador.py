@@ -396,11 +396,17 @@ class Organizer:
             self._chosen = {k: t for k, t in self._chosen.items() if t > now}
             self.state["origenes"], self._runs, switched = origenes.observe(
                 self.state["origenes"], self._runs, channels, now, set(self._chosen), self._measured)
-        if not self.state["encendido"]:
-            return
-        # Durante una pasada esperan: la escribiría encima con el orden que leyó al empezar.
         with self._lock:
             self._waiting += switched
+        self.drain()
+
+    def drain(self) -> None:
+        """Sube a primero los orígenes de la cola (cambios vistos en la muestra y elegidos en /source), en su orden.
+        Durante una pasada esperan: la escribiría encima con el orden que leyó al empezar. Apagado, se tiran."""
+        with self._lock:
+            if not self.state["encendido"]:
+                self._waiting = []
+                return
             if self._pass.locked():
                 return
             switched, self._waiting = self._waiting, []
@@ -616,6 +622,7 @@ class Organizer:
                 if not failing:
                     log.warning("organizador: muestra fallida: %s", e)
                 failing = True
+                self.drain()  # lo elegido en /source no depende de leer el estado
             if self.state["encendido"] and self.due() and self._pass.acquire(blocking=False):
                 self._task = "night"
                 self._run(False)
