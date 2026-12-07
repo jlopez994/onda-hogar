@@ -156,8 +156,9 @@ servidor y aquí solo se guarda su hash (PBKDF2-SHA256 con sal) en `admin.json` 
   otro y sale en el log.
 - **Dónde vale.** Solo por https o desde una dirección de casa o VPN (IPv4 privadas, `100.64.0.0/10`, `fc00::/7`, el
   propio equipo), la misma regla que los extras por http (onda-web `docs/hogar.md`); si no, `403 solo_en_casa`. La
-  dirección y el esquema son los que ve el proxy (`X-Forwarded-For`, `X-Forwarded-Proto` del `Caddyfile`): con otro
-  proxy delante, este servicio ve la de ese proxy.
+  dirección y el esquema son los que ve el proxy del `Caddyfile` (`X-Forwarded-For`, `X-Forwarded-Proto`), que escucha
+  por http: con https delante (otro proxy o un túnel en tu red), este servicio ve la dirección de ese proxy, de casa,
+  así que ese proxy no debe aceptar http desde internet.
 - Todas las rutas llevan las credenciales Xtream de siempre y necesitan la clave de API (`503 no_configurado`) y la
   carpeta de estado escribible (`503 sin_carpeta`). Un servidor sin ellas da 404: las apps lo leen como «este servidor
   no lo tiene».

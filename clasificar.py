@@ -97,10 +97,10 @@ def _text(d: dict, k: str, where: str, limit: int = MAX_TEXT) -> str | None:
     return v
 
 
-def _regex(d: dict, k: str, where: str) -> str | None:
+def _regex(d: dict, k: str, where: str, anchored: bool = False) -> str | None:
     v = _text(d, k, where, MAX_REGEX)
     try:
-        v is None or re.compile(v)
+        v is None or re.compile(rf"(?:{v})\Z" if anchored else v)
     except re.error as e:
         raise ValueError(f"{where}: `{k}` no es una expresión regular válida ({e})") from None
     return v
@@ -151,7 +151,7 @@ def config_from(data: object) -> dict:
         # Dispatcharr se baja el icono: nada de file:// ni otros esquemas.
         if (icon := _text(c, "icono", where, 2000)) and not re.match(r"https?://", icon, re.I):
             raise ValueError(f"{where}: `icono` tiene que ser una dirección http o https")
-        canal.append({"nombre": c["nombre"], "coincide": _regex(c, "coincide", where), "numero": _int(c, "numero", where),
+        canal.append({"nombre": c["nombre"], "coincide": _regex(c, "coincide", where, anchored=True), "numero": _int(c, "numero", where),
                       "grupo": _text(c, "grupo", where), "epg": _text(c, "epg", where), "icono": icon})
     return {"grupos_lista": groups, "grupos": _regex(data, "grupos", "grupos"), "excluir": _regex(data, "excluir", "excluir"),
             "crear": data.get("crear", False), "primer_numero": _int(data, "primer_numero", "primer_numero"),

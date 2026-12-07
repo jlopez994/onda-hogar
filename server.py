@@ -858,6 +858,10 @@ def admin_config(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimiter, 
                  adm: "admin.Admin | None") -> tuple[int, dict, str, str, str]:
     """Lee o guarda (`config`) la configuración del organizador, con los grupos de los proveedores para elegir."""
     def act(c: Config, user: str, device: str, data: dict) -> tuple[dict, str]:
+        try:  # antes de guardar: un fallo aquí no puede dejar guardada una configuración que la app cree que no
+            groups = organizador.provider_groups(lambda m, p, b=None: _admin(c, m, p, b))
+        except ValueError as e:
+            raise UpstreamError(str(e)) from None
         if "config" in data:
             try:
                 organizador.write_config(c.organizer_dir, data["config"])
@@ -866,7 +870,6 @@ def admin_config(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimiter, 
             except OSError as e:
                 log.error("admin: no se pudo guardar la configuración: %s", e)
                 raise Rejected(500, "no_se_pudo_guardar") from None
-        groups = organizador.provider_groups(lambda m, p, b=None: _admin(c, m, p, b))
         try:
             conf, origin = organizador.read_config(c.organizer_dir, c.organizer_config)
             error = None

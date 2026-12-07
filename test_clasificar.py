@@ -70,7 +70,8 @@ class Configuracion(unittest.TestCase):
         self.assertEqual(c.config_from(conf), conf)  # ida y vuelta
         self.assertEqual(c.rules_from(conf).ignore, ((1100, 1199),))
         for bad in ({"grupo": "^XX"}, {"canal": [{"nombre": "A", "numro": 1}]}, {"grupos": "x" * 501},
-                    {"canal": [{"nombre": "A", "icono": "file:///etc/passwd"}]}, {"grupos_lista": [""]}, [],
+                    {"canal": [{"nombre": "A", "icono": "file:///etc/passwd"}]},
+                    {"canal": [{"nombre": "A", "coincide": "(?i)LA1"}]}, {"grupos_lista": [""]}, [],
                     {"grupos_lista": "XX"}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 c.config_from(bad)
