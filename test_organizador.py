@@ -330,10 +330,20 @@ class Mando(Base):
         api = FakeApi([ch(1, "Uno", [1])], [s(1, "UNO")])
         o = self.make(api, clock=lambda: ts(2026, 12, 7, 12))
         o.state["origenes"] = {"1": {"s": 100.0}}
-        o.nightly()
-        o.state["noche"] = ""  # como si una a mano hubiera fallado tras rebajar
+        real = api.__call__
+
+        def logos_down(_, method, path, body=None):
+            if path.startswith("/api/channels/logos/"):
+                raise OSError("caído")
+            return real(method, path, body)
+        with mock.patch.object(FakeApi, "__call__", logos_down):
+            o._pass.acquire()
+            with self.assertLogs("onda-home", "ERROR"):
+                o._run(True)  # falla después de rebajar
+        self.assertTrue(o.summary()["last"]["failed"])
         o.nightly()
         self.assertEqual(o.state["origenes"]["1"]["s"], 90.0)
+        self.assertEqual(org.load_state("/no/existe")["rebaja"], "")
 
     def test_apagado_mide_pero_no_sube_y_se_guarda(self):
         api = FakeApi([ch(1, "Uno", [1, 2])], [s(1, "UNO"), s(2, "UNO", account=2)])
@@ -360,6 +370,10 @@ class Mando(Base):
         api.status["channels"][0]["stream_id"] = 2
         o.sample()
         self.assertEqual((api.channels[1]["streams"], o.state["cambios"]), ([1, 2], []))
+        o._pass.release()
+        t[0] += 15
+        o.sample()  # al acabar la pasada, sube
+        self.assertEqual(api.channels[1]["streams"], [2, 1])
 
     def test_interruptor_que_no_se_puede_guardar_no_cambia(self):
         o = self.make(FakeApi([], []))

@@ -76,7 +76,8 @@ def load_state(path: str) -> dict:
             "iconos": [x for x in data.get("iconos") or [] if type(x) is int],
             "iconos_epg": [x for x in data.get("iconos_epg") or [] if type(x) is int],
             "noche": data.get("noche") if isinstance(data.get("noche"), str) else "",
-            "rebaja": data.get("rebaja") if isinstance(data.get("rebaja"), str) else "",
+            # Sin `rebaja` (estado de antes), la última noche ya rebajó.
+            "rebaja": next((x for x in (data.get("rebaja"), data.get("noche")) if isinstance(x, str)), ""),
             "encendido": data.get("encendido") is not False,
             "ultima": data.get("ultima") if isinstance(data.get("ultima"), dict) and _num(data["ultima"].get("at")) else None,
             "cambios": [x for x in data.get("cambios") or [] if isinstance(x, dict) and _num(x.get("at"))][:CHANGES_KEPT]}
@@ -140,6 +141,7 @@ class Organizer:
         self._stop = threading.Event()
         self._chosen: dict[tuple[str, int], float] = {}
         self._runs: dict = {}
+        self._waiting: list[tuple[str, int]] = []
         self.state = load_state(self._path)
         self.save()
 
@@ -219,9 +221,13 @@ class Organizer:
             self._chosen = {k: t for k, t in self._chosen.items() if t > now}
             self.state["origenes"], self._runs, switched = origenes.observe(
                 self.state["origenes"], self._runs, channels, now, set(self._chosen), self._measured)
-        # Durante una pasada no: la escribiría encima con el orden que leyó al empezar. El fallo queda medido para la próxima.
-        if not self.state["encendido"] or self._pass.locked():
+        if not self.state["encendido"]:
             return
+        # Durante una pasada esperan: la escribiría encima con el orden que leyó al empezar.
+        self._waiting += switched
+        if self._pass.locked():
+            return
+        switched, self._waiting = self._waiting, []
         for uuid, sid in switched:
             try:
                 self._promote(uuid, sid)
