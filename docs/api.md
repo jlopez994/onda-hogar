@@ -24,7 +24,7 @@ Siempre `{"error": "<código>"}`:
 | 401 | `credenciales_invalidas`, `pin_incorrecto`, `sin_permiso` | usuario o contraseña mala; PIN de administración malo; permiso de administración que no vale |
 | 403 | `solo_en_casa` | administración por http desde fuera de casa |
 | 404 | `no_existe`, `no_lo_estas_viendo`, `tele_no_conectada`, `no_encontrado` | según la ruta |
-| 409 | `ocupado`, `origen_no_valido`, `no_esta_grabando`, `otro_canal`, `organizador_apagado`, `recien_ordenado`, `vista_previa_caducada` | según la ruta |
+| 409 | `ocupado`, `origen_no_valido`, `no_esta_grabando`, `otro_canal`, `organizador_apagado`, `recien_ordenado`, `vista_previa_caducada`, `nada_que_deshacer` | según la ruta |
 | 429 | `demasiados_intentos`, `bloqueado` | límite de intentos; demasiados PIN malos (`retry_after`, en s) |
 | 500 | `no_se_pudo_guardar` | no se pudo escribir en la carpeta de estado |
 | 502 | `dispatcharr_no_disponible` | Dispatcharr caído o con una respuesta rara |
@@ -184,12 +184,18 @@ tests de las apps):
  "preview": {"id": "9f1c2b7a40d3e815", "at": "2026-12-07T21:30:00Z", "failed": false, "sources": 5, "channels": 2,
              "create": [{"name": "Canal Dos", "number": 1001, "sources": 2}], "delete": ["Canal Viejo"],
              "manual": [{"channel": "Canal Uno", "source": "YY: UNO"}]},
+ "numbering": {"id": "4b2e9d0c71a5f366", "at": "2026-12-07T21:31:00Z", "failed": false, "template": "Movistar Plus+",
+               "date": "2026-12-07", "matched": 56,
+               "moves": [{"channel": "M+ Vamos", "from": 50, "to": 11, "dial": true},
+                         {"channel": "M+ Ellas V", "from": 66, "to": 67, "dial": false}]},
+ "undo": {"at": "2026-12-06T20:00:00Z", "template": "Movistar Plus+", "channels": 2, "failed": false},
  "last": {"at": "2026-12-07T04:00:05Z", "manual": false, "failed": false, "reordered": 12, "icons": 3, "cleaned": 1},
  "next": "2026-12-08T04:00:00Z",
  "changes": [{"at": "2026-12-07T21:14:30Z", "channel": "Canal Uno", "source": "XX: UNO HD"}]}
 ```
 
-Horas en UTC. `task` es lo que está haciendo (`night`, `run`, `preview`, `regroup` o `null`; `running` si hay algo).
+Horas en UTC. `task` es lo que está haciendo (`night`, `run`, `preview`, `regroup`, `number_preview`, `number`,
+`number_undo` o `null`; `running` si hay algo).
 `last` es la última pasada (`null` si aún no hubo): canales reordenados, iconos puestos y lo limpiado (canales suyos
 sin orígenes e iconos suyos sin usar), o `failed`. `next`, la próxima noche (`null` si está apagado). `changes`, los
 últimos 20 orígenes que subieron tras un fallo, el más nuevo primero. `preview`, la última vista previa de reagrupar
@@ -210,6 +216,20 @@ sin orígenes e iconos suyos sin usar), o `failed`. `next`, la próxima noche (`
   `409 vista_previa_caducada` sin una vista previa con ese id de hace menos de 10 min. Si al aplicar el plan ya no es el
   de la vista previa (cambió la lista o la configuración), no hace nada y deja la nueva en `preview` con otro `id`: la
   app la enseña otra vez.
+- **Numerar como Movistar Plus+**, también en dos pasos. `{"action":"number_preview"}` calcula, sin escribir nada, qué
+  números cambiarían para dejar los canales con el dial de Movistar Plus+ (`plantilla_movistar.py`, que saca
+  `tools/movistar.py` de su web; `date` es de cuándo). Queda en `numbering` del estado: `matched`, cuántos canales tienen
+  dial, y `moves`, cada canal que cambia de número (`from` → `to`). Con `dial: true` va a su dial; con `false` es uno que
+  ocupaba un dial que se queda otro, y sube al primer número libre por encima del suyo. Un canal casa por su nombre
+  normalizado, con los alias de la plantilla o con un «1» de más; si dos casan con el mismo dial, ninguno va. El dial 9
+  es la autonómica: va la única que haya. Nunca toca los canales automáticos, los de `ignorar` ni los que fija un
+  `[[canal]]` con `numero`, ni usa sus números. Sin nada que mover, confirmarla no escribe nada.
+  Después `{"action":"number","id":"<numbering.id>"}` lo aplica en segundo plano, con las mismas reglas de caducidad y de
+  plan cambiado que reagrupar (`409 vista_previa_caducada`).
+- Antes de numerar guarda los números de antes; `undo` dice de cuándo y cuántos canales (`null` si no hay nada que
+  deshacer). `{"action":"number_undo"}` los devuelve, salvo los canales que ya no son los mismos o que ya no están en el
+  número que les puso (los cambiados después se quedan); si falla, `undo.failed` y se puede reintentar.
+  `409 nada_que_deshacer` si no hay ninguna numeración guardada.
 
 De noche lo hecho a mano manda: nunca repone un origen que se quitó a mano de un canal ni cambia el nombre, el número o
 el grupo de un canal tuyo. Reagrupar, confirmado, sí devuelve a sus canales los orígenes quitados a mano (eso es

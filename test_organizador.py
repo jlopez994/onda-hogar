@@ -259,6 +259,11 @@ VECTOR = {"enabled": True, "reason": None, "running": False, "task": None,
           "preview": {"id": "9f1c2b7a40d3e815", "sources": 5, "channels": 2, "failed": False, "at": "2026-12-07T21:30:00Z",
                       "create": [{"name": "Canal Dos", "number": 1001, "sources": 2}], "delete": ["Canal Viejo"],
                       "manual": [{"channel": "Canal Uno", "source": "YY: UNO"}]},
+          "numbering": {"id": "4b2e9d0c71a5f366", "at": "2026-12-07T21:31:00Z", "failed": False, "template": "Movistar Plus+",
+                        "date": "2026-12-07", "matched": 56,
+                        "moves": [{"channel": "M+ Vamos", "from": 50, "to": 11, "dial": True},
+                                  {"channel": "M+ Ellas V", "from": 66, "to": 67, "dial": False}]},
+          "undo": {"at": "2026-12-06T20:00:00Z", "template": "Movistar Plus+", "channels": 2, "failed": False},
           "last": {"at": "2026-12-07T04:00:05Z", "manual": False, "failed": False, "reordered": 12, "icons": 3, "cleaned": 1},
           "next": "2026-12-08T04:00:00Z",
           "changes": [{"at": "2026-12-07T21:14:30Z", "channel": "Canal Uno", "source": "XX: UNO HD"}]}
@@ -275,8 +280,11 @@ class Mando(Base):
         state = org.load_state("/no/existe")
         state.update(noche="2026-12-07", ultima={"at": ts(2026, 12, 7, 4, 0, 5), "ordenados": 12, "iconos": 3, "limpiados": 1},
                      cambios=[{"at": ts(2026, 12, 7, 21, 14, 30), "canal": "Canal Uno", "origen": "XX: UNO HD"}])
+        state["numeracion"] = {"at": ts(2026, 12, 6, 20), "plantilla": "Movistar Plus+",
+                               "antes": {"1": {"uuid": "u1", "numero": 50.0}, "2": {"uuid": "u2", "numero": 66.0}}}
         preview = {**VECTOR["preview"], "at": ts(2026, 12, 7, 21, 30)}
-        self.assertEqual(org.summary(state, ts(2026, 12, 7, 22), 4, None, preview), VECTOR)
+        numbering = {**VECTOR["numbering"], "at": ts(2026, 12, 7, 21, 31)}
+        self.assertEqual(org.summary(state, ts(2026, 12, 7, 22), 4, None, preview, numbering), VECTOR)
         state["encendido"] = False
         self.assertIsNone(org.summary(state, ts(2026, 12, 7, 22), 4, None)["next"])
 
@@ -465,6 +473,92 @@ class Reagrupar(Base):
         self.assertTrue(p["failed"])
         with self.assertRaises(org.Stale):
             self.o.start("regroup", p["id"])
+
+
+class Numerar(Base):
+    def setUp(self):
+        # «M+ Vamos» va del 50 al 11, donde está «Otro», que sube al 12 (libre); el 1100 es de otra herramienta.
+        self.api = FakeApi([ch(1, "M+ Vamos", [1]), ch(2, "Otro", [2]), ch(3, "LA 1", [3])], [s(1, "A"), s(2, "B"), s(3, "C")])
+        self.api.channels[1]["channel_number"], self.api.channels[2]["channel_number"] = 50.0, 11.0
+        self.api.channels[3]["channel_number"] = 1.0
+        self.t = [ts(2026, 12, 7, 12)]
+        self.o = self.make(self.api, 'ignorar = ["1100-1199"]\n', clock=lambda: self.t[0])
+
+    def preview(self):
+        self.o.start("number_preview")
+        wait(self.o)
+        return self.o.summary()["numbering"]
+
+    def numbers(self):
+        return {c["name"]: c["channel_number"] for c in self.api.channels.values()}
+
+    def test_vista_previa_numerar_y_deshacer(self):
+        p = self.preview()
+        self.assertEqual((p["template"], p["matched"], p["failed"]), ("Movistar Plus+", 2, False))
+        self.assertEqual(p["moves"], [{"channel": "M+ Vamos", "from": 50, "to": 11, "dial": True},
+                                      {"channel": "Otro", "from": 11, "to": 12, "dial": False}])
+        self.assertEqual(self.api.writes, [])
+        with self.assertLogs("onda-home", "INFO"):
+            self.o.start("number", p["id"])
+            wait(self.o)
+        self.assertEqual(self.numbers(), {"M+ Vamos": 11, "Otro": 12, "LA 1": 1.0})
+        self.assertIsNone(self.o.summary()["numbering"])
+        self.assertEqual(self.o.summary()["undo"]["channels"], 2)
+        self.assertEqual(org.load_state(self.o._path)["numeracion"]["antes"]["1"], {"uuid": "uuid-1", "a": 11, "numero": 50.0})
+        p2 = self.preview()  # ya numerado: sin movimientos, confirmarlo no pierde el deshacer
+        self.assertEqual(p2["moves"], [])
+        self.o.start("number", p2["id"])
+        wait(self.o)
+        self.assertEqual(self.o.summary()["undo"]["channels"], 2)
+        with self.assertLogs("onda-home", "INFO"):
+            self.o.start("number_undo")
+            wait(self.o)
+        self.assertEqual(self.numbers(), {"M+ Vamos": 50.0, "Otro": 11.0, "LA 1": 1.0})
+        self.assertIsNone(self.o.summary()["undo"])
+        with self.assertRaises(org.NothingToUndo):
+            self.o.start("number_undo")
+
+    def test_sin_vista_previa_vigente_o_si_algo_cambia_no_numera(self):
+        with self.assertRaises(org.Stale):
+            self.o.start("number", "x")
+        p = self.preview()
+        self.api.channels[2]["channel_number"] = 30.0  # «Otro» ya no estorba
+        with self.assertLogs("onda-home", "INFO"):
+            self.o.start("number", p["id"])
+            wait(self.o)
+        self.assertEqual(self.numbers()["M+ Vamos"], 50.0)
+        self.assertEqual([m["channel"] for m in self.o.summary()["numbering"]["moves"]], ["M+ Vamos"])
+        self.assertIsNone(self.o.summary()["undo"])
+
+    def test_deshacer_no_toca_un_canal_que_ya_no_es_el_mismo_ni_uno_cambiado_despues(self):
+        p = self.preview()
+        with self.assertLogs("onda-home", "INFO"):
+            self.o.start("number", p["id"])
+            wait(self.o)
+        self.api.channels[2]["uuid"] = "otro-uuid"  # se borró y su id es ahora de otro canal
+        self.api.channels[1]["channel_number"] = 11.5  # lo movieron a mano después
+        with self.assertLogs("onda-home", "INFO"):
+            self.o.start("number_undo")
+            wait(self.o)
+        self.assertEqual(self.numbers(), {"M+ Vamos": 11.5, "Otro": 12, "LA 1": 1.0})
+
+    def test_deshacer_que_falla_lo_ve_la_app(self):
+        p = self.preview()
+        with self.assertLogs("onda-home", "INFO"):
+            self.o.start("number", p["id"])
+            wait(self.o)
+        real = self.api.__call__
+        self.o._api = lambda m, path, body=None: (_ for _ in ()).throw(OSError("caído")) if m == "PATCH" else real(m, path, body)
+        with self.assertLogs("onda-home", "ERROR"):
+            self.o.start("number_undo")
+            wait(self.o)
+        self.assertEqual((self.o.summary()["undo"]["failed"], self.o.summary()["undo"]["channels"]), (True, 2))
+
+    def test_un_canal_fijado_con_numero_no_se_mueve(self):
+        o = self.make(self.api, '[[canal]]\nnombre = "Otro"\nnumero = 11\n', clock=lambda: self.t[0])
+        o.start("number_preview")
+        wait(o)
+        self.assertEqual(o.summary()["numbering"]["moves"], [])  # el 11 es de «Otro»: «M+ Vamos» no va
 
 
 class Configuracion(Base):

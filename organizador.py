@@ -15,6 +15,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 import clasificar
+import numeracion
 import origenes
 
 log = logging.getLogger("onda-home")
@@ -43,7 +44,11 @@ class TooSoon(Exception):
 
 
 class Stale(Exception):
-    """Reagrupar sin una vista previa vigente con ese id."""
+    """Reagrupar o numerar sin una vista previa vigente con ese id."""
+
+
+class NothingToUndo(Exception):
+    """Deshacer la numeración sin una que deshacer."""
 
 
 def read_config(folder: str, toml_path: str) -> tuple[dict, str]:
@@ -116,6 +121,10 @@ def load_state(path: str) -> dict:
             # Sin `rebaja` (estado de antes), la última noche ya rebajó.
             "rebaja": next((x for x in (data.get("rebaja"), data.get("noche")) if isinstance(x, str)), ""),
             "encendido": data.get("encendido") is not False,
+            # Los números de antes de la última numeración, para deshacerla: {id: {uuid, numero}}.
+            "numeracion": n if isinstance(n := data.get("numeracion"), dict) and _num(n.get("at"))
+            and isinstance(n.get("plantilla"), str) and isinstance(n.get("antes"), dict)
+            and all(isinstance(x, dict) and type(x.get("a")) is int for x in n["antes"].values()) else None,
             "ultima": data.get("ultima") if isinstance(data.get("ultima"), dict) and _num(data["ultima"].get("at")) else None,
             "cambios": [x for x in data.get("cambios") or [] if isinstance(x, dict) and _num(x.get("at"))][:CHANGES_KEPT]}
 
@@ -141,12 +150,16 @@ def can_run(last: dict | None, now: float) -> bool:
     return last is None or now - last["at"] >= RUN_EVERY
 
 
-def summary(state: dict, now: float, hour: int, task: str | None, preview: dict | None = None) -> dict:
+def summary(state: dict, now: float, hour: int, task: str | None, preview: dict | None = None,
+            numbering: dict | None = None) -> dict:
     """Lo que ve la app en «Tu servidor» (docs/api.md, «Organizador»)."""
-    last = state["ultima"]
+    last, undo = state["ultima"], state["numeracion"]
     return {
         "enabled": state["encendido"], "reason": None, "running": task is not None, "task": task,
         "preview": preview and {**preview, "at": _iso(preview["at"])},
+        "numbering": numbering and {**numbering, "at": _iso(numbering["at"])},
+        "undo": undo and {"at": _iso(undo["at"]), "template": undo["plantilla"], "channels": len(undo["antes"]),
+                          "failed": bool(undo.get("fallo"))},
         "last": last and {"at": _iso(last["at"]), "manual": bool(last.get("a_mano")), "failed": bool(last.get("fallo")),
                           **{k: int(last.get(v) or 0) for k, v in (("reordered", "ordenados"), ("icons", "iconos"),
                                                                     ("cleaned", "limpiados"))}},
@@ -183,6 +196,7 @@ class Organizer:
         self._waiting: list[tuple[str, int]] = []
         self._task: str | None = None
         self.preview: dict | None = None
+        self.numbering: dict | None = None
         self.state = load_state(self._path)
         self.save()
 
@@ -210,22 +224,29 @@ class Organizer:
 
     def summary(self) -> dict:
         with self._lock:
-            return summary(self.state, self._clock(), self.hour, self._task, self.preview)
+            return summary(self.state, self._clock(), self.hour, self._task, self.preview, self.numbering)
 
     def start(self, kind: str = "run", confirm: str | None = None) -> None:
-        """En otro hilo: «ordenar ahora» (`run`), la vista previa de reagrupar (`preview`) o reagrupar lo que enseñó
-        (`regroup`, con su id en `confirm`). Busy, TooSoon o Stale si no toca."""
+        """En otro hilo: «ordenar ahora» (`run`), la vista previa de reagrupar (`preview`), reagrupar lo que enseñó
+        (`regroup`, con su id en `confirm`), la vista previa de numerar como la plantilla (`number_preview`), numerar
+        (`number`, con su id) o deshacerlo (`number_undo`). Busy, TooSoon, Stale o NothingToUndo si no toca."""
         if not self._pass.acquire(blocking=False):
             raise Busy
         try:
             with self._lock:
-                now, p = self._clock(), self.preview
+                now = self._clock()
+                p = self.numbering if kind == "number" else self.preview
                 if kind == "run" and not can_run(self.state["ultima"], now):
                     raise TooSoon
-                if kind == "regroup" and not (p and not p["failed"] and p["id"] == confirm and now - p["at"] < PREVIEW_TTL):
+                if kind in ("regroup", "number") and not (p and not p["failed"] and p["id"] == confirm
+                                                          and now - p["at"] < PREVIEW_TTL):
                     raise Stale
+                if kind == "number_undo" and not self.state["numeracion"]:
+                    raise NothingToUndo
                 self._task = kind
-            target = self._preview if kind == "preview" else lambda: self._run(True, confirm)
+            target = {"preview": self._preview, "number_preview": self._number_preview,
+                      "number": lambda: self._number(confirm), "number_undo": self._number_undo}.get(
+                kind, lambda: self._run(True, confirm))
             threading.Thread(target=target, daemon=True).start()
         except BaseException:
             self._task = None
@@ -247,6 +268,87 @@ class Organizer:
                 p = {"id": "", "failed": True}
             with self._lock:
                 self.preview = {**p, "at": self._clock()}
+        finally:
+            self._task = None
+            self._pass.release()
+
+    def _numbering_plan(self) -> tuple[list[dict], dict]:
+        rules = self._rules()
+        channels = self._list("/api/channels/channels/")
+        moves = numeracion.plan(channels, numeracion.PLANTILLA.CANALES, rules)
+        return moves, numeracion.preview(moves, numeracion.matched(channels, numeracion.PLANTILLA.CANALES, rules))
+
+    def _number_preview(self) -> None:
+        """La vista previa de numerar como la plantilla, con `_pass` ya cogido: lo que movería sin escribir nada."""
+        try:
+            try:
+                p = {**self._numbering_plan()[1], "failed": False}
+            except Exception as e:
+                log.error("organizador: la vista previa de numerar ha fallado: %s", e)
+                p = {"id": "", "failed": True}
+            with self._lock:
+                self.numbering = {**p, "at": self._clock()}
+        finally:
+            self._task = None
+            self._pass.release()
+
+    def _number(self, confirm: str | None) -> None:
+        """Numera como la vista previa `confirm`; si el plan ya no es ese, no toca nada y deja el nuevo. Antes de
+        escribir guarda los números de antes: si falla a medias, deshacer lo devuelve todo."""
+        try:
+            try:
+                moves, p = self._numbering_plan()
+                if p["id"] != confirm:
+                    log.info("organizador: numerar no se aplica: ha cambiado algo desde la vista previa")
+                    with self._lock:
+                        self.numbering = {**p, "failed": False, "at": self._clock()}
+                    return
+                if not moves:  # nada que mover: el deshacer de la anterior sigue valiendo
+                    with self._lock:
+                        self.numbering = None
+                    return
+                channels = {c["id"]: c for c in self._list("/api/channels/channels/")}
+                with self._lock:
+                    self.state["numeracion"] = {
+                        "at": self._clock(), "plantilla": numeracion.PLANTILLA.NOMBRE,
+                        "antes": {str(m["id"]): {"uuid": channels[m["id"]].get("uuid"), "a": m["to"],
+                                                 "numero": channels[m["id"]].get("channel_number")} for m in moves}}
+                self.save()
+                for m in moves:
+                    self._api("PATCH", f"/api/channels/channels/{m['id']}/", {"channel_number": m["to"]})
+                log.info("organizador: numerados %d canales como %s", len(moves), numeracion.PLANTILLA.NOMBRE)
+                with self._lock:
+                    self.numbering = None
+            except Exception as e:
+                log.error("organizador: numerar ha fallado: %s", e)
+                with self._lock:
+                    self.numbering = {"id": "", "failed": True, "at": self._clock()}
+        finally:
+            self._task = None
+            self._pass.release()
+
+    def _number_undo(self) -> None:
+        """Devuelve a su número de antes los canales que movió la última numeración, si siguen siendo los mismos y en el
+        número que les puso (uno cambiado después, a mano o de noche, se queda como está). Si falla, `undo.failed`."""
+        try:
+            with self._lock:
+                undo = self.state["numeracion"]
+            try:
+                now = {str(c["id"]): c for c in self._list("/api/channels/channels/")}
+                back = [(cid, old) for cid, old in undo["antes"].items() if (c := now.get(cid))
+                        and c.get("uuid") == old.get("uuid") and numeracion.exact(c) == old.get("a")]
+                for cid, old in back:
+                    self._api("PATCH", f"/api/channels/channels/{cid}/", {"channel_number": old.get("numero")})
+                log.info("organizador: deshecha la numeración de %d canales", len(back))
+                with self._lock:
+                    self.state["numeracion"] = None
+                self.save()
+            except Exception as e:
+                log.error("organizador: deshacer la numeración ha fallado: %s", e)
+                with self._lock:
+                    if self.state["numeracion"]:
+                        self.state["numeracion"] = {**self.state["numeracion"], "fallo": True}
+                self.save()
         finally:
             self._task = None
             self._pass.release()
