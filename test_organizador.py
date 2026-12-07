@@ -8,8 +8,10 @@ import pathlib
 import re
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime, timezone
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import organizador as org  # noqa: E402
@@ -249,6 +251,241 @@ class Muestras(Base):
         self.assertFalse(o.due())
         o2 = self.make(FakeApi([], []), clock=lambda: at + 3600)
         self.assertFalse(o2.due())
+
+
+# El mismo ejemplo está en los tests de las apps (Android, LG y Apple): si cambia, cambia en todas.
+# Ejemplo común: los tests de las apps leen este mismo JSON (docs/api.md).
+VECTOR = {"enabled": True, "reason": None, "running": False, "task": None,
+          "preview": {"id": "9f1c2b7a40d3e815", "sources": 5, "channels": 2, "failed": False, "at": "2026-12-07T21:30:00Z",
+                      "create": [{"name": "Canal Dos", "number": 1001, "sources": 2}], "delete": ["Canal Viejo"],
+                      "manual": [{"channel": "Canal Uno", "source": "YY: UNO"}]},
+          "last": {"at": "2026-12-07T04:00:05Z", "manual": False, "failed": False, "reordered": 12, "icons": 3, "cleaned": 1},
+          "next": "2026-12-08T04:00:00Z",
+          "changes": [{"at": "2026-12-07T21:14:30Z", "channel": "Canal Uno", "source": "XX: UNO HD"}]}
+
+
+def ts(*args):
+    return datetime(*args, tzinfo=timezone.utc).timestamp()
+
+
+class Mando(Base):
+    """Lo que ve y cambia la app en «Tu servidor»."""
+
+    def test_resumen_del_ejemplo_comun(self):
+        state = org.load_state("/no/existe")
+        state.update(noche="2026-12-07", ultima={"at": ts(2026, 12, 7, 4, 0, 5), "ordenados": 12, "iconos": 3, "limpiados": 1},
+                     cambios=[{"at": ts(2026, 12, 7, 21, 14, 30), "canal": "Canal Uno", "origen": "XX: UNO HD"}])
+        preview = {**VECTOR["preview"], "at": ts(2026, 12, 7, 21, 30)}
+        self.assertEqual(org.summary(state, ts(2026, 12, 7, 22), 4, None, preview), VECTOR)
+        state["encendido"] = False
+        self.assertIsNone(org.summary(state, ts(2026, 12, 7, 22), 4, None)["next"])
+
+    def test_proxima_noche_como_due(self):
+        today, tomorrow = ts(2026, 12, 7, 4), ts(2026, 12, 8, 4)
+        self.assertEqual(org.next_night(ts(2026, 12, 7, 1), 4, "2026-12-06"), today)
+        self.assertEqual(org.next_night(ts(2026, 12, 7, 4, 30), 4, "2026-12-06"), today)  # toca ya
+        self.assertEqual(org.next_night(ts(2026, 12, 7, 4, 30), 4, "2026-12-07"), tomorrow)
+        self.assertEqual(org.next_night(ts(2026, 12, 7, 1), 4, "2026-12-07"), tomorrow)  # ya se ordenó a mano
+        self.assertEqual(org.next_night(ts(2026, 12, 7, 5), 4, "2026-12-06"), tomorrow)  # pasó la hora
+
+    def test_estado_nuevo_ida_y_vuelta(self):
+        o = self.make(FakeApi([], []))
+        o.state.update(encendido=False, ultima={"at": 5.0, "fallo": True}, cambios=[{"at": 1.0, "canal": "A", "origen": "B"}])
+        o.save()
+        back = org.load_state(os.path.join(self.dir, org.STATE_FILE))
+        self.assertEqual((back["encendido"], back["ultima"], back["cambios"]), (False, {"at": 5.0, "fallo": True}, o.state["cambios"]))
+        self.assertTrue(org.load_state("/no/existe")["encendido"])  # por defecto, encendido
+
+    def test_ordenar_ahora_en_otro_hilo_y_con_limite(self):
+        api = FakeApi([ch(1, "Uno", [1, 2])], [s(1, "UNO"), s(2, "UNO", account=2)])
+        t = [ts(2026, 12, 7, 12)]
+        o = self.make(api, clock=lambda: t[0])
+        o.start()
+        for _ in range(100):
+            if o.state["ultima"]:
+                break
+            time.sleep(0.02)
+        self.assertEqual(o.summary()["last"], {"at": "2026-12-07T12:00:00Z", "manual": True, "failed": False,
+                                               "reordered": 0, "icons": 0, "cleaned": 0})
+        self.assertEqual(o.state["noche"], "2026-12-07")
+        with self.assertRaises(org.TooSoon):
+            o.start()
+        t[0] += org.RUN_EVERY
+        o._pass.acquire()  # una pasada en marcha
+        o._task = "night"
+        with self.assertRaises(org.Busy):
+            o.start()
+        self.assertEqual((o.summary()["running"], o.summary()["task"]), (True, "night"))
+
+    def test_pasada_fallida_se_apunta(self):
+        api = FakeApi([ch(1, "Uno", [77])], [s(1, "UNO")])  # el 77 no viene en la lista: no se toca nada
+        o = self.make(api, clock=lambda: ts(2026, 12, 7, 4, 1))
+        o._pass.acquire()
+        with self.assertLogs("onda-home", "ERROR"):
+            o._run(False)
+        self.assertTrue(o.summary()["last"]["failed"])
+        self.assertFalse(o._pass.locked())
+        self.assertFalse(o.due())  # no se reintenta en bucle
+        o.state["noche"] = ""
+        o._pass.acquire()
+        with self.assertLogs("onda-home", "ERROR"):
+            o._run(True)
+        self.assertTrue(o.due())  # una a mano que falla no quita la noche
+
+    def test_a_mano_el_mismo_dia_no_rebaja_otra_vez(self):
+        api = FakeApi([ch(1, "Uno", [1])], [s(1, "UNO")])
+        o = self.make(api, clock=lambda: ts(2026, 12, 7, 12))
+        o.state["origenes"] = {"1": {"s": 100.0}}
+        real = api.__call__
+
+        def logos_down(_, method, path, body=None):
+            if path.startswith("/api/channels/logos/"):
+                raise OSError("caído")
+            return real(method, path, body)
+        with mock.patch.object(FakeApi, "__call__", logos_down):
+            o._pass.acquire()
+            with self.assertLogs("onda-home", "ERROR"):
+                o._run(True)  # falla después de rebajar
+        self.assertTrue(o.summary()["last"]["failed"])
+        o.nightly()
+        self.assertEqual(o.state["origenes"]["1"]["s"], 90.0)
+        self.assertEqual(org.load_state("/no/existe")["rebaja"], "")
+
+    def test_apagado_mide_pero_no_sube_y_se_guarda(self):
+        api = FakeApi([ch(1, "Uno", [1, 2])], [s(1, "UNO"), s(2, "UNO", account=2)])
+        t = [1000.0]
+        o = self.make(api, clock=lambda: t[0])
+        o.set_enabled(False)
+        self.assertFalse(org.load_state(os.path.join(self.dir, org.STATE_FILE))["encendido"])
+        api.status = {"channels": [{"channel_id": "uuid-1", "stream_id": 1, "state": "active", "started_at": 990.0}]}
+        o.sample()
+        t[0] += 15
+        api.status["channels"][0]["stream_id"] = 2
+        o.sample()
+        self.assertEqual(api.channels[1]["streams"], [1, 2])
+        self.assertEqual(o.state["origenes"]["1"]["fallos"], 1)
+
+    def test_durante_una_pasada_no_sube_origenes(self):
+        api = FakeApi([ch(1, "Uno", [1, 2])], [s(1, "UNO"), s(2, "UNO", account=2)])
+        t = [1000.0]
+        o = self.make(api, clock=lambda: t[0])
+        api.status = {"channels": [{"channel_id": "uuid-1", "stream_id": 1, "state": "active", "started_at": 990.0}]}
+        o.sample()
+        o._pass.acquire()
+        t[0] += 15
+        api.status["channels"][0]["stream_id"] = 2
+        o.sample()
+        self.assertEqual((api.channels[1]["streams"], o.state["cambios"]), ([1, 2], []))
+        o._pass.release()
+        t[0] += 15
+        o.sample()  # al acabar la pasada, sube
+        self.assertEqual(api.channels[1]["streams"], [2, 1])
+
+    def test_interruptor_que_no_se_puede_guardar_no_cambia(self):
+        o = self.make(FakeApi([], []))
+        with mock.patch.object(org, "save_state", side_effect=OSError("lleno")), self.assertRaises(OSError):
+            o.set_enabled(False)
+        self.assertTrue(o.state["encendido"])
+
+    def test_cambio_por_fallo_queda_apuntado(self):
+        api = FakeApi([ch(1, "Canal Uno", [1, 2])], [s(1, "XX: UNO"), s(2, "XX: UNO HD", account=2)])
+        t = [ts(2026, 12, 7, 21, 14, 15)]
+        o = self.make(api, clock=lambda: t[0])
+        api.status = {"channels": [{"channel_id": "uuid-1", "stream_id": 1, "state": "active", "started_at": t[0] - 10}]}
+        o.sample()
+        t[0] += 15
+        api.status["channels"][0]["stream_id"] = 2
+        o.sample()
+        self.assertEqual(o.summary()["changes"], VECTOR["changes"])
+
+
+def wait(o):
+    for _ in range(200):
+        if not o._pass.locked():
+            return
+        time.sleep(0.01)
+    raise AssertionError("la pasada no acaba")
+
+
+class Reagrupar(Base):
+    def setUp(self):
+        # Al canal 1 le quitaron a mano el 2; el 3 es su favorito.
+        self.api = FakeApi([ch(1, "Uno", [3, 1])], [s(1, "XX: UNO"), s(2, "XX: UNO", account=2), s(3, "XX: UNO", account=3)])
+        self.t = [ts(2026, 12, 7, 12)]
+        self.o = self.make(self.api, 'grupos = "^XX"\n', favorites={1: 3}, clock=lambda: self.t[0])
+        self.o.state["canales"]["1"] = {"uuid": "uuid-1", "propio": False, "vistos": [3, 1, 2], "quitados": []}
+
+    def preview(self):
+        self.o.start("preview")
+        wait(self.o)
+        return self.o.summary()["preview"]
+
+    def test_vista_previa_sin_escribir_y_reagrupar_lo_aplica_sin_tocar_el_favorito(self):
+        p = self.preview()
+        self.assertEqual((p["sources"], p["channels"], p["manual"], p["failed"]),
+                         (1, 1, [{"channel": "Uno", "source": "XX: UNO"}], False))
+        self.assertEqual(self.api.writes, [])
+        with self.assertLogs("onda-home", "INFO"):
+            self.o.start("regroup", p["id"])
+            wait(self.o)
+        self.assertEqual(self.api.channels[1]["streams"][0], 3)  # la estrella sigue primera
+        self.assertEqual(sorted(self.api.channels[1]["streams"]), [1, 2, 3])
+        self.assertFalse([w for w in self.api.writes if "settings" in w[1]])  # onda_favoritos no se toca
+        self.assertIsNone(self.o.preview)
+        self.assertTrue(self.o.summary()["last"]["manual"])
+        self.o.nightly()  # y de noche ya no cuenta como quitado
+        self.assertEqual(sorted(self.api.channels[1]["streams"]), [1, 2, 3])
+
+    def test_sin_vista_previa_vigente_no_reagrupa(self):
+        with self.assertRaises(org.Stale):
+            self.o.start("regroup", "x")
+        p = self.preview()
+        for bad, dt in (("otro", 0), (p["id"], org.PREVIEW_TTL)):
+            self.t[0] += dt
+            with self.subTest(bad=bad), self.assertRaises(org.Stale):
+                self.o.start("regroup", bad)
+        self.assertFalse(self.o._pass.locked())
+        self.assertIsNone(self.o.summary()["task"])
+
+    def test_si_algo_cambia_no_aplica_y_deja_la_vista_previa_nueva(self):
+        p = self.preview()
+        self.api.streams.append(s(4, "XX: UNO", account=4))
+        with self.assertLogs("onda-home", "INFO"):
+            self.o.start("regroup", p["id"])
+            wait(self.o)
+        self.assertEqual(self.api.channels[1]["streams"], [3, 1])
+        self.assertEqual(self.o.summary()["preview"]["sources"], 2)
+        self.assertNotEqual(self.o.summary()["preview"]["id"], p["id"])
+        self.assertIsNone(self.o.summary()["last"])
+
+    def test_vista_previa_fallida(self):
+        self.api.channels[1]["streams"] = [77]  # lista a medias
+        with self.assertLogs("onda-home", "ERROR"):
+            p = self.preview()
+        self.assertTrue(p["failed"])
+        with self.assertRaises(org.Stale):
+            self.o.start("regroup", p["id"])
+
+
+class Configuracion(Base):
+    def test_la_de_la_app_manda_sobre_el_fichero(self):
+        o = self.make(FakeApi([], []), 'grupos = "^XX"\n')
+        conf, origin = org.read_config(self.dir, self._rules_file())
+        self.assertEqual((conf["grupos"], origin), ("^XX", "fichero"))
+        saved = org.write_config(self.dir, {"grupos_lista": ["XX| NACIONALES"]})
+        self.assertEqual(org.read_config(self.dir, self._rules_file()), (saved, "app"))
+        self.assertEqual(o._rules().group_names, frozenset({"xx| nacionales"}))
+        self.assertEqual(org.read_config(self.dir, "/no/existe")[1], "app")
+        self.assertEqual(org.read_config(tempfile.mkdtemp(), "/no/existe"), (org.clasificar.config_from({}), "ninguna"))
+        with self.assertRaises(ValueError):
+            org.write_config(self.dir, {"crear": "si"})
+        self.assertEqual(org.read_config(self.dir, self._rules_file()), (saved, "app"))  # la mala no se guarda
+
+    def test_grupos_con_streams_de_proveedor(self):
+        api = FakeApi([], [])
+        api.groups = [{"id": 1, "name": "b", "m3u_accounts": [{"stream_count": 3}]}, {"id": 2, "name": "Vacío", "m3u_accounts": [{"stream_count": 0}]},
+                      {"id": 3, "name": "Mío"}, {"id": 4, "name": "A", "m3u_accounts": [{"stream_count": 1}, {"stream_count": 0}]}]
+        self.assertEqual(org.provider_groups(api), ["A", "b"])
 
 
 if __name__ == "__main__":

@@ -115,14 +115,14 @@ def level(o: dict) -> int:
     return NEUTRAL
 
 
-def nightly(origins: dict, alive: set[int]) -> dict:
-    """Las medidas de la noche: nivel nuevo, contadores rebajados y fuera los orígenes que ya no existen."""
+def nightly(origins: dict, alive: set[int], decay: bool = True) -> dict:
+    """Las medidas de la noche: nivel nuevo, contadores rebajados (con `decay`) y fuera los orígenes que ya no existen."""
     out = {}
     for k, o in origins.items():
         if not k.isdigit() or int(k) not in alive:
             continue
         o = {**o, "nivel": level(o)}
-        out[k] = {**o, **{c: round(o[c] * DECAY, 1) for c in COUNTERS if c in o}}
+        out[k] = {**o, **{c: round(o[c] * (DECAY if decay else 1), 1) for c in COUNTERS if c in o}}
     return out
 
 

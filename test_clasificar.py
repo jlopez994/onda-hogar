@@ -60,6 +60,30 @@ class Configuracion(unittest.TestCase):
                 c.load_rules(text)
 
 
+    def test_la_de_la_app_completa_y_estricta(self):
+        conf = c.config_from({"grupos_lista": ["XX| NACIONALES"], "ignorar": ["1100 - 1199"],
+                              "canal": [{"nombre": "Uno", "numero": 1}]})
+        self.assertEqual(conf, {"grupos_lista": ["XX| NACIONALES"], "grupos": None, "excluir": None, "crear": False,
+                                "primer_numero": None, "ignorar": ["1100 - 1199"],
+                                "canal": [{"nombre": "Uno", "coincide": None, "numero": 1, "grupo": None, "epg": None,
+                                           "icono": None}]})
+        self.assertEqual(c.config_from(conf), conf)  # ida y vuelta
+        self.assertEqual(c.rules_from(conf).ignore, ((1100, 1199),))
+        for bad in ({"grupo": "^XX"}, {"canal": [{"nombre": "A", "numro": 1}]}, {"grupos": "x" * 501},
+                    {"canal": [{"nombre": "A", "icono": "file:///etc/passwd"}]},
+                    {"canal": [{"nombre": "A", "coincide": "(?i)LA1"}]}, {"grupos_lista": [""]}, [],
+                    {"grupos_lista": "XX"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                c.config_from(bad)
+
+    def test_grupos_por_nombre_exacto_sin_regex(self):
+        rules = c.rules_from(c.config_from({"grupos_lista": ["xx| nacionales"], "excluir": "PPV"}))
+        self.assertTrue(rules.in_scope("XX| NACIONALES"))
+        self.assertFalse(rules.in_scope("XX| NACIONALES 2") or rules.in_scope("XX| DEPORTES"))
+        streams = [s(1, "XX: UNO"), s(2, "XX: UNO", account=2), s(3, "XX: UNO", group=11)]
+        self.assertEqual(c.classify([ch(1, "Uno", [1])], streams, GROUPS, rules, {})["members"], {1: [1, 2]})
+
+
 class Clasificar(unittest.TestCase):
     def test_completa_con_otro_proveedor_sin_tocar_lo_de_fuera(self):
         streams = [s(1, "XX: CANAL UNO HD"), s(2, "XX: CANAL UNO", account=2), s(3, "YY: CANAL UNO", group=20),
@@ -80,6 +104,24 @@ class Clasificar(unittest.TestCase):
         plan = c.classify([ch(1, "Uno", [1])], streams, GROUPS, RULES, state)
         self.assertEqual(plan["members"], {})
         self.assertEqual(plan["state"]["1"]["quitados"], [2])
+
+    def test_reagrupar_devuelve_lo_quitado_a_mano_y_lo_cuenta(self):
+        streams = [s(1, "XX: UNO"), s(2, "XX: UNO", account=2), s(3, "XX: DOS"), s(4, "XX: DOS", account=2)]
+        state = {"1": {"uuid": "uuid-1", "propio": False, "vistos": [1, 2], "quitados": []}}
+        channels = [ch(1, "Uno", [1]), ch(5, "Viejo", [], propio=True)]
+        state["5"] = {"uuid": "uuid-5", "propio": True, "vistos": [], "quitados": []}
+        rules = c.load_rules('grupos = "^XX"\ncrear = true\nprimer_numero = 100\n')
+        plan = c.classify(channels, streams, GROUPS, rules, state, regroup=True)
+        self.assertEqual(plan["members"], {1: [1, 2]})
+        self.assertEqual(plan["undone"], [(1, 2)])
+        self.assertEqual(plan["state"]["1"]["quitados"], [])
+        p = c.preview(plan, channels, {x["id"]: x for x in streams})
+        self.assertEqual({k: v for k, v in p.items() if k != "id"}, {
+            "sources": 3, "channels": 2, "create": [{"name": "DOS", "number": 100, "sources": 2}], "delete": ["Viejo"],
+            "manual": [{"channel": "Uno", "source": "XX: UNO"}]})
+        self.assertEqual(p["id"], c.preview(c.classify(channels, streams, GROUPS, rules, state, regroup=True), channels, {})["id"])
+        self.assertNotEqual(p["id"], c.preview(c.classify(channels, streams[:3], GROUPS, rules, state, regroup=True), channels, {})["id"])
+        self.assertEqual(c.classify(channels, streams, GROUPS, rules, state)["undone"], [])  # de noche, no
 
     def test_no_toca_canales_fuera_de_ambito_automaticos_ni_ignorados(self):
         streams = [s(1, "XX: UNO", group=30), s(2, "XX: UNO", account=2), s(3, "XX: DOS"), s(4, "XX: DOS", account=2),

@@ -3,10 +3,13 @@
 python test_server.py        (o pytest test_server.py)
 """
 import dataclasses
+import io
 import json
+import os
 import pathlib
 import socket
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -26,6 +29,8 @@ ADMIN_KEY = "clave-admin"
 # Lo que devuelve la API de admin de 0.32.0: usuarios y estado del proxy (alice emite a la tele en dos canales).
 ADMIN_GET = {
     "/api/accounts/users/": [{"id": 1, "username": "alice"}, {"id": 2, "username": "bob"}, {"id": 3, "username": "carol"}],
+    "/api/channels/groups/": [{"id": 10, "name": "XX| NACIONALES", "m3u_accounts": [{"stream_count": 40}]},
+                              {"id": 11, "name": "Mis canales", "m3u_accounts": []}],
     "/proxy/ts/status": {
         "count": 2,
         "channels": [
@@ -560,6 +565,124 @@ class OndaTest(unittest.TestCase):
                 s.start_organizer(srv)
             self.assertIsNone(srv.organizer)
             srv.server_close()
+
+    # --- administración: Ajustes → «Tu servidor» con el PIN del servidor ---
+
+    def with_admin(self, pin: str = "123456") -> None:
+        import admin
+        folder = tempfile.mkdtemp()
+        self.start_app(dataclasses.replace(self.cfg, organizer_dir=folder, organizer_config=os.path.join(folder, "no.toml")))
+        self.app.admin = admin.Admin(folder, pin)
+
+    def login(self, pin: str = "123456", device: str = "Pixel 8", user: str = "bob", headers: dict | None = None, **extra):
+        body = {"username": user, "password": XC_USERS[user], "device": device, "pin": pin, **extra}
+        return self.call("POST", s.PATH_ADMIN_LOGIN, body, headers)
+
+    def token(self, device: str = "Pixel 8") -> str:
+        status, body, _ = self.login(device=device)
+        self.assertEqual(status, 200)
+        return body["token"]
+
+    def org(self, token: str, device: str = "Pixel 8", **extra):
+        body = {"username": "bob", "password": XC_USERS["bob"], "device": device, "token": token, **extra}
+        return self.call("POST", s.PATH_ADMIN_ORGANIZER, body)[:2]
+
+    def test_admin_entra_con_el_pin_y_el_permiso_es_de_ese_aparato(self) -> None:
+        self.with_admin()
+        self.assertEqual(self.login("654321")[:2], (401, {"error": "pin_incorrecto"}))
+        self.assertEqual(self.call("POST", s.PATH_ADMIN_LOGIN, {"username": "bob", "password": "mala", "device": "x", "pin": "123456"})[:2],
+                         (401, {"error": "credenciales_invalidas"}))
+        status, body, _ = self.login()
+        self.assertEqual((status, body["expires_in"], len(body["token"]) > 30), (200, 12 * 3600, True))
+        self.assertEqual(self.org(body["token"])[0], 200)
+        self.assertEqual(self.org(body["token"], device="Otro"), (401, {"error": "sin_permiso"}))
+        self.assertEqual(self.org("inventado"), (401, {"error": "sin_permiso"}))
+        alice = {"username": "alice", "password": XC_USERS["alice"], "device": "Pixel 8", "token": body["token"]}
+        self.assertEqual(self.call("POST", s.PATH_ADMIN_ORGANIZER, alice)[:2], (401, {"error": "sin_permiso"}))
+
+    def test_admin_solo_por_https_o_desde_casa(self) -> None:
+        self.with_admin()
+        fuera = {"X-Forwarded-For": "203.0.113.9"}
+        self.assertEqual(self.login(headers=fuera)[:2], (403, {"error": "solo_en_casa"}))
+        self.assertEqual(self.login(headers={**fuera, "X-Forwarded-Proto": "https"})[0], 200)
+        for ip in ("192.168.1.20", "100.100.1.2", "fd7a:115c::1", "::ffff:10.0.0.4"):
+            self.assertEqual(self.login(headers={"X-Forwarded-For": ip})[0], 200, ip)
+
+    def test_admin_bloquea_tras_cinco_pin_malos(self) -> None:
+        self.with_admin()
+        for _ in range(5):
+            self.assertEqual(self.login("000000")[0], 401)
+        status, body, hdrs = self.login()
+        self.assertEqual((status, body["error"]), (429, "bloqueado"))
+        self.assertTrue(800 < body["retry_after"] <= 900 and hdrs["Retry-After"] == str(body["retry_after"]))
+        log = io.StringIO()
+        with mock.patch.object(s.log, "info", lambda *a: log.write(a[0] % a[1:])):
+            self.login("777777", device="Otro")  # otro aparato desde la misma IP y el mismo usuario: también
+        self.assertNotIn("777777", log.getvalue())
+
+    def test_admin_cambia_el_pin_y_anula_los_permisos(self) -> None:
+        self.with_admin()
+        old = self.token()
+        self.assertEqual(self.login(new_pin="12345")[:2], (400, {"error": "pin_no_valido"}))
+        status, body, _ = self.login(new_pin="24681357")
+        self.assertEqual(status, 200)
+        self.assertEqual(self.org(old), (401, {"error": "sin_permiso"}))
+        self.assertEqual(self.org(body["token"])[0], 200)
+        self.assertEqual(self.login()[:2], (401, {"error": "pin_incorrecto"}))
+        self.assertEqual(self.login("24681357")[0], 200)
+
+    def test_admin_sin_carpeta_o_sin_clave(self) -> None:
+        self.assertEqual(self.login()[:2], (503, {"error": "sin_carpeta"}))
+        self.start_app(dataclasses.replace(self.cfg, api_key=""))
+        self.assertEqual(self.login()[:2], (503, {"error": "no_configurado"}))
+        srv = s.make_server(dataclasses.replace(self.cfg, port=0, organizer_dir="/no/existe/ni/se/puede"), host="127.0.0.1")
+        with self.assertLogs("onda-home", "ERROR"):
+            s.start_admin(srv)
+        self.assertIsNone(srv.admin)
+        srv.server_close()
+
+    def test_organizador_apagado_en_el_servidor(self) -> None:
+        self.with_admin()
+        self.assertEqual(self.org(self.token()), (200, {"enabled": False, "reason": "apagado_en_servidor", "running": False,
+                                                       "task": None, "preview": None, "last": None, "next": None, "changes": []}))
+        self.assertEqual(self.org(self.token(), action="preview"), (409, {"error": "organizador_apagado"}))
+
+    def test_organizador_acciones(self) -> None:
+        import organizador
+        self.with_admin()
+        tok = self.token()
+        self.app.organizer = org = mock.Mock(summary=lambda: {"enabled": True})
+        self.assertEqual(self.org(tok), (200, {"enabled": True}))
+        for action, args in (("run", ("run", None)), ("preview", ("preview", None))):
+            self.assertEqual(self.org(tok, action=action), (200, {"enabled": True}))
+            org.start.assert_called_with(*args)
+        self.assertEqual(self.org(tok, action="regroup", id="abc")[0], 200)
+        org.start.assert_called_with("regroup", "abc")
+        self.assertEqual(self.org(tok, action="enabled", value=False)[0], 200)
+        org.set_enabled.assert_called_once_with(False)
+        for bad in ({"action": "borrar"}, {"action": "enabled"}, {"action": "enabled", "value": "no"}, {"action": "regroup"}):
+            self.assertEqual(self.org(tok, **bad), (400, {"error": "peticion_invalida"}))
+        for exc, error in ((organizador.Busy, "ocupado"), (organizador.TooSoon, "recien_ordenado"),
+                           (organizador.Stale, "vista_previa_caducada")):
+            org.start.side_effect = exc
+            self.assertEqual(self.org(tok, action="run"), (409, {"error": error}))
+        org.set_enabled.side_effect = OSError("lleno")
+        with self.assertLogs("onda-home", "ERROR"):
+            self.assertEqual(self.org(tok, action="enabled", value=True), (500, {"error": "no_se_pudo_guardar"}))
+
+    def test_configuracion_se_lee_y_se_guarda_validada(self) -> None:
+        self.with_admin()
+        base = {"username": "bob", "password": XC_USERS["bob"], "device": "Pixel 8", "token": self.token()}
+        status, body, _ = self.call("POST", s.PATH_ADMIN_CONFIG, base)
+        self.assertEqual((status, body["origin"], body["groups"], body["config"]["canal"], body["error"]),
+                         (200, "ninguna", ["XX| NACIONALES"], [], None))
+        big = {"grupos_lista": ["XX| NACIONALES"], "canal": [{"nombre": f"Canal {i}", "numero": i, "grupo": "Generalistas"}
+                                                            for i in range(1, 60)]}
+        status, body, _ = self.call("POST", s.PATH_ADMIN_CONFIG, {**base, "config": big})
+        self.assertEqual((status, body["origin"], len(body["config"]["canal"])), (200, "app", 59))
+        status, body, _ = self.call("POST", s.PATH_ADMIN_CONFIG, {**base, "config": {"crear": "si"}})
+        self.assertEqual((status, body["error"], "crear" in body["detail"]), (400, "config_no_valida", True))
+        self.assertEqual(self.call("POST", s.PATH_ADMIN_CONFIG, base)[1]["config"]["grupos_lista"], ["XX| NACIONALES"])
 
     def test_source_dentro_del_proveedor_lleno_que_ya_usa_el_canal(self) -> None:
         self.assertEqual(self.source("alice", XC_USERS["alice"], 15)[:2], (200, {"ok": True, "source": 15}))

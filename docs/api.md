@@ -20,13 +20,15 @@ Siempre `{"error": "<código>"}`:
 
 | Status | Código | Cuándo |
 |---|---|---|
-| 400 | `peticion_invalida` | cuerpo o parámetros que no valen |
-| 401 | `credenciales_invalidas` | usuario o contraseña mala |
+| 400 | `peticion_invalida`, `pin_no_valido`, `config_no_valida` | cuerpo o parámetros que no valen |
+| 401 | `credenciales_invalidas`, `pin_incorrecto`, `sin_permiso` | usuario o contraseña mala; PIN de administración malo; permiso de administración que no vale |
+| 403 | `solo_en_casa` | administración por http desde fuera de casa |
 | 404 | `no_existe`, `no_lo_estas_viendo`, `tele_no_conectada`, `no_encontrado` | según la ruta |
-| 409 | `ocupado`, `origen_no_valido`, `no_esta_grabando`, `otro_canal` | según la ruta |
-| 429 | `demasiados_intentos` | límite de intentos |
+| 409 | `ocupado`, `origen_no_valido`, `no_esta_grabando`, `otro_canal`, `organizador_apagado`, `recien_ordenado`, `vista_previa_caducada` | según la ruta |
+| 429 | `demasiados_intentos`, `bloqueado` | límite de intentos; demasiados PIN malos (`retry_after`, en s) |
+| 500 | `no_se_pudo_guardar` | no se pudo escribir en la carpeta de estado |
 | 502 | `dispatcharr_no_disponible` | Dispatcharr caído o con una respuesta rara |
-| 503 | `no_configurado`, `sin_sitio` | sin clave de API; sin plazas o disco para el diferido |
+| 503 | `no_configurado`, `sin_sitio`, `sin_carpeta` | sin clave de API; sin plazas o disco para el diferido; carpeta de estado sin escribir |
 
 ## Rutas
 
@@ -117,8 +119,8 @@ Dispatcharr.
 
 ## Organizador
 
-Sin ruta propia: un hilo del servicio (`organizador.py`) que necesita la clave de API y su carpeta escribible
-(`ORGANIZADOR_DIR`, `/var/onda/organizador`); `ORGANIZADOR=0` lo apaga.
+Un hilo del servicio (`organizador.py`) que necesita la clave de API y su carpeta escribible
+(`ORGANIZADOR_DIR`, `/var/onda/organizador`); `ORGANIZADOR=0` lo apaga del todo.
 
 - Cada 15 s lee `/proxy/ts/status` y apunta por origen, en `estado.json` y sin nada de quién lo ve, el tiempo visto, el
   tiempo por debajo de tiempo real (`ffmpeg_speed < 1`, pasados los primeros 20 s) o en búfer, los cambios de origen que
@@ -135,6 +137,110 @@ Sin ruta propia: un hilo del servicio (`organizador.py`) que necesita la clave d
   `crear = true` crea los que faltan, y aplica las excepciones por canal. No vuelve a poner un origen que se quitó a
   mano, solo borra los canales que creó él cuando se quedan sin orígenes y no toca los automáticos de Dispatcharr ni los
   números de `ignorar`.
+
+Lo que manda es la configuración guardada desde la app (`organizador.json` en la carpeta de estado); sin ella,
+`organizador.toml`, que queda como valor inicial. Se lee en cada pasada.
+
+## Administración desde la app
+
+En el móvil y la tableta, Ajustes → «Tu servidor» maneja el organizador y su configuración. Lo protege un **PIN de
+administración** del servidor, distinto del control parental. Nunca pasa por Onda ni por el panel: va de la app al
+servidor y aquí solo se guarda su hash (PBKDF2-SHA256 con sal) en `admin.json` de la carpeta de estado
+(`ORGANIZADOR_DIR`, `/var/onda/organizador`), con permisos 0600.
+
+- **De dónde sale.** `ADMIN_PIN` en `.env` (de 6 a 32 cifras). Sin ella, al arrancar la primera vez se genera uno de 8
+  cifras y se escribe **una vez** en el log (`docker compose logs onda-home | grep PIN`). Cambiarlo desde la app
+  (`new_pin`, abajo) manda sobre `ADMIN_PIN` mientras esta no cambie.
+- **Si se olvida.** Pon otro valor en `ADMIN_PIN` y reinicia; o borra `admin.json` de la carpeta de estado
+  (`docker compose exec onda-home rm /var/onda/organizador/admin.json`) y reinicia: vale `ADMIN_PIN` si está, o se genera
+  otro y sale en el log.
+- **Dónde vale.** Solo por https o desde una dirección de casa o VPN (IPv4 privadas, `100.64.0.0/10`, `fc00::/7`, el
+  propio equipo), la misma regla que los extras por http (onda-web `docs/hogar.md`); si no, `403 solo_en_casa`. La
+  dirección y el esquema son los que ve el proxy del `Caddyfile` (`X-Forwarded-For`, `X-Forwarded-Proto`), que escucha
+  por http: con https delante (otro proxy o un túnel en tu red), este servicio ve la dirección de ese proxy, de casa,
+  así que ese proxy no debe aceptar http desde internet.
+- Todas las rutas llevan las credenciales Xtream de siempre y necesitan la clave de API (`503 no_configurado`) y la
+  carpeta de estado escribible (`503 sin_carpeta`). Un servidor sin ellas da 404: las apps lo leen como «este servidor
+  no lo tiene».
+
+### Entrar y cambiar el PIN
+
+`POST /onda/v1/admin/login` `{username,password,device,pin,new_pin?}` → `200 {"token":"…","expires_in":43200}`. El
+permiso vale 12 h, solo para ese usuario y ese `device`; se guarda en memoria (solo su hash), así que un reinicio lo
+anula. `401 pin_incorrecto` si el PIN no es. Tras 5 PIN malos seguidos del mismo aparato, IP o usuario, `429
+{"error":"bloqueado","retry_after":<s>}` durante 15 min, aunque el siguiente sea el bueno. Con `new_pin` (de 6 a 32
+cifras, si no `400 pin_no_valido`) cambia el PIN, anula todos los permisos que había y devuelve uno nuevo para este
+aparato.
+
+Las demás llevan además `token`; sin uno válido de ese usuario y aparato, `401 sin_permiso`.
+
+### Organizador
+
+`POST /onda/v1/admin/organizador` `+ {token, action?, value?, id?}`. Sin `action` da el estado (ejemplo común con los
+tests de las apps):
+
+```json
+{"enabled": true, "reason": null, "running": false, "task": null,
+ "preview": {"id": "9f1c2b7a40d3e815", "at": "2026-12-07T21:30:00Z", "failed": false, "sources": 5, "channels": 2,
+             "create": [{"name": "Canal Dos", "number": 1001, "sources": 2}], "delete": ["Canal Viejo"],
+             "manual": [{"channel": "Canal Uno", "source": "YY: UNO"}]},
+ "last": {"at": "2026-12-07T04:00:05Z", "manual": false, "failed": false, "reordered": 12, "icons": 3, "cleaned": 1},
+ "next": "2026-12-08T04:00:00Z",
+ "changes": [{"at": "2026-12-07T21:14:30Z", "channel": "Canal Uno", "source": "XX: UNO HD"}]}
+```
+
+Horas en UTC. `task` es lo que está haciendo (`night`, `run`, `preview`, `regroup` o `null`; `running` si hay algo).
+`last` es la última pasada (`null` si aún no hubo): canales reordenados, iconos puestos y lo limpiado (canales suyos
+sin orígenes e iconos suyos sin usar), o `failed`. `next`, la próxima noche (`null` si está apagado). `changes`, los
+últimos 20 orígenes que subieron tras un fallo, el más nuevo primero. `preview`, la última vista previa de reagrupar
+(abajo), o `null`.
+
+- `{"action":"run"}` lanza ya la pasada de la noche en segundo plano y devuelve el estado con `running: true`. Si sale
+  bien cuenta como la de hoy (UTC): antes de su hora, esa noche ya no se repite, y una segunda el mismo día no vuelve a
+  rebajar lo medido. Mientras dura, un cambio por fallo no sube el origen: la pasada ya lo cuenta. `409 ocupado` si hay
+  una en marcha; `409 recien_ordenado` si la última empezó hace menos de 15 min.
+- `{"action":"enabled","value":false|true}` apaga o enciende la pasada de cada noche (en `estado.json`, sobrevive a
+  reinicios). Apagado sigue midiendo pero no escribe en Dispatcharr: ni la noche ni la subida tras un fallo. Sin noches
+  tampoco se rebaja lo medido. «Ordenar ahora» y reagrupar funcionan igual.
+- **Reagrupar**, en dos pasos. `{"action":"preview"}` calcula en segundo plano, sin escribir nada, lo que haría
+  reagrupar con la configuración que manda; queda en `preview` del estado: `sources`, orígenes que se juntarían, y
+  `channels`, en cuántos canales; `create`, los canales que crearía; `delete`, los suyos que borraría por quedarse sin
+  orígenes; y `manual`, lo hecho a mano que desharía. `failed: true` si no se pudo. Después
+  `{"action":"regroup","id":"<preview.id>"}` lo aplica con una pasada entera en segundo plano (sin el límite de 15 min).
+  `409 vista_previa_caducada` sin una vista previa con ese id de hace menos de 10 min. Si al aplicar el plan ya no es el
+  de la vista previa (cambió la lista o la configuración), no hace nada y deja la nueva en `preview` con otro `id`: la
+  app la enseña otra vez.
+
+De noche lo hecho a mano manda: nunca repone un origen que se quitó a mano de un canal ni cambia el nombre, el número o
+el grupo de un canal tuyo. Reagrupar, confirmado, sí devuelve a sus canales los orígenes quitados a mano (eso es
+`manual`), y ya no cuentan como quitados. Nunca toca el origen favorito (`onda_favoritos`), que sigue el primero, ni el
+nombre, el número o el grupo de los canales (salvo lo que diga la configuración, como cada noche).
+
+Sin organizador en el servidor el estado es `enabled: false`, `reason` (`apagado_en_servidor` con `ORGANIZADOR=0`,
+`sin_carpeta` si su carpeta no se puede escribir) y lo demás vacío; las acciones dan `409 organizador_apagado`.
+
+### Configuración
+
+`POST /onda/v1/admin/config` `+ {token, config?}` → `200 {"config":{…},"origin":"app|fichero|ninguna|rota","error":null,
+"groups":["…"]}`. `groups` son los grupos de Dispatcharr con streams de algún proveedor, para elegir. `origin` dice qué
+configuración manda; `rota` (con el motivo en `error`) si la que manda no vale, y entonces `config` va vacía. Con
+`config` la valida y la guarda en `organizador.json` de la carpeta de estado, que desde entonces manda sobre
+`organizador.toml`; `400 {"error":"config_no_valida","detail":"<qué está mal>"}` si no vale, y no se guarda nada.
+
+Formato, el mismo que el TOML (`config/organizador.example.toml`) en JSON, siempre completo al leerlo:
+
+```json
+{"grupos_lista": ["ES| GENERALISTAS"], "grupos": null, "excluir": "PPV|ADULT", "crear": false, "primer_numero": 1000,
+ "ignorar": ["1100-1199"],
+ "canal": [{"nombre": "La 1", "coincide": "LA1|LA1HD", "numero": 1, "grupo": "Generalistas", "epg": "La1.es",
+            "icono": "https://example.com/la1.png"}]}
+```
+
+`grupos_lista`, los grupos del proveedor por su nombre exacto (sin distinguir mayúsculas), lo que se elige en la app;
+`grupos`, además, los que casen con esa regex; `excluir`, regex de grupos que nunca entran. `ignorar`, números o
+rangos que no se tocan. `canal`, las excepciones por nombre exacto; `coincide` es una regex sobre el nombre normalizado.
+Textos de hasta 200 caracteres, regex de hasta 500, listas de hasta 500; `icono`, solo `http(s)://`; una clave que no
+existe no vale.
 
 ## Ampliarlo
 

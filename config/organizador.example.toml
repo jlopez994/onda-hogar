@@ -1,11 +1,15 @@
 # Configuración del organizador. Cópiala a config/organizador.toml y deja solo lo que quieras; se lee cada noche, sin
 # reiniciar. Sin este fichero el organizador solo ordena los orígenes, pone los iconos que faltan y limpia lo suyo.
+# Si se guarda una desde la app (Ajustes → «Tu servidor»), esa manda y este fichero deja de leerse.
 
-# Grupos del proveedor (regex, sin distinguir mayúsculas) con los que junta orígenes: a cada canal cuyos orígenes salen
-# todos de estos grupos le añade los de otros proveedores con el mismo nombre normalizado.
+# Grupos del proveedor por su nombre exacto (sin distinguir mayúsculas) con los que junta orígenes.
+#grupos_lista = ["ES| GENERALISTAS", "ES| DEPORTES"]
+
+# Además, los grupos que casen con esta regex (sin distinguir mayúsculas). A cada canal cuyos orígenes salen todos de
+# estos grupos le añade los de otros proveedores con el mismo nombre normalizado.
 #grupos = "^ES\\|"
 
-# Grupos que nunca entran en un canal, aunque casen con `grupos`.
+# Grupos que nunca entran en un canal, aunque estén en `grupos_lista` o casen con `grupos`.
 #excluir = "PPV|ADULT"
 
 # Con true, también crea un canal por cada nombre de esos grupos que aún no tenga canal (pueden ser cientos).
