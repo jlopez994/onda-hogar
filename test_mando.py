@@ -120,7 +120,8 @@ class Estadisticas(unittest.TestCase):
         self.assertEqual(m.clean_stats({**STATS, "fps": 24.976})["fps"], 25.0)
 
     def test_sin_stats_o_sin_via_no_vale(self):
-        for bad in ({k: v for k, v in STATE.items() if k != "stats"}, {**STATE, "stats": None}, {**STATE, "stats": {**STATS, "via": "vhs"}}):
+        for bad in ({k: v for k, v in STATE.items() if k != "stats"}, {**STATE, "stats": None}, {**STATE, "stats": {**STATS, "via": "vhs"}},
+                    {**STATE, "stats": {**STATS, "via": ["ts"]}}, {**STATE, "stats": {**STATS, "via": {"ts": 1}}}):
             with self.assertRaises(m.Invalid):
                 m.clean_state(bad)
 

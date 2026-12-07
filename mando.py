@@ -60,7 +60,7 @@ def clean_stats(raw: object) -> dict:
     o que no vale, None. Los textos van saneados y recortados como los del estado."""
     if not isinstance(raw, dict):
         raise Invalid("stats")
-    if raw.get("via") not in VIAS:
+    if not isinstance(raw.get("via"), str) or raw["via"] not in VIAS:  # una lista u objeto no es hashable
         raise Invalid("via")
     res = raw.get("resolution")
     dropped = raw.get("dropped")
