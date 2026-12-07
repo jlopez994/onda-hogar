@@ -377,6 +377,7 @@ class Organizer:
         finally:
             self._task = None
             self._pass.release()
+            self._wake.set()  # lo elegido durante la pasada sube ya, sin esperar a la siguiente vuelta
         try:
             self.save()
         except OSError as e:
