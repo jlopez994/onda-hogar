@@ -571,20 +571,11 @@ class OndaTest(unittest.TestCase):
         self.assertEqual(self.source("bob", XC_USERS["bob"], 10)[0], 200)
         self.assertEqual(picked, [("canal-a", 10)])
 
-    def test_source_avisa_al_diferido_del_canal(self) -> None:
-        with mock.patch.object(self.app.sessions, "source_changed") as changed:
-            self.assertEqual(self.source("bob", XC_USERS["bob"], 10)[0], 200)
-        changed.assert_called_once_with(1)
-
-    def test_source_sin_respuesta_de_dispatcharr_avisa_igual_al_diferido(self) -> None:
-        real = s._admin
-        def admin(cfg, method, path, body=None):
-            if "/change_stream/" in path:
-                raise s.UpstreamError("TimeoutError")
-            return real(cfg, method, path, body)
-        with mock.patch.object(s, "_admin", admin), mock.patch.object(self.app.sessions, "source_changed") as changed:
-            self.assertEqual(self.source("bob", XC_USERS["bob"], 10)[0], 502)
-        changed.assert_called_once_with(1)
+    def test_source_deja_primero_el_origen_elegido(self) -> None:
+        picked = []
+        self.app.organizer = mock.Mock(chosen=lambda uuid, sid: None, promote=lambda uuid, sid: picked.append((uuid, sid)))
+        self.assertEqual(self.source("bob", XC_USERS["bob"], 10)[0], 200)
+        self.assertEqual(picked, [("canal-a", 10)])
 
     def test_organizador_apagado_sin_clave_o_sin_disco(self) -> None:
         for cfg, level in ((s.Config(port=0), "INFO"), (s.Config(port=0, api_key="k", organizer_dir="/no/existe"), "ERROR")):

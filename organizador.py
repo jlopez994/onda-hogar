@@ -184,12 +184,8 @@ class Organizer:
     filtro de medidas de la extensión. OSError al crearlo si su carpeta no se puede escribir."""
 
     def __init__(self, api: Callable, folder: str, rules_path: str, hour: int, favorites: Callable[[], dict],
-                 measured: Callable[[dict], dict] = lambda stats: stats, clock: Callable[[], float] = time.time,
-                 switched: Callable[[str], None] = lambda uuid: None) -> None:
+                 measured: Callable[[dict], dict] = lambda stats: stats, clock: Callable[[], float] = time.time) -> None:
         self._api, self._folder, self._rules_path, self.hour = api, folder, rules_path, hour
-        # `switched(uuid)`: un canal que se ve cambió de origen sin pedirlo nadie (el diferido lo relanza).
-        self._switched = switched
-        self._playing: dict[str, object] = {}
         self._path = os.path.join(folder, STATE_FILE)
         self._favorites, self._measured, self._clock = favorites, measured, clock
         self._lock = threading.Lock()
@@ -198,6 +194,7 @@ class Organizer:
         self._chosen: dict[tuple[str, int], float] = {}
         self._runs: dict = {}
         self._waiting: list[tuple[str, int]] = []
+        self._wake = threading.Event()
         self._task: str | None = None
         self.preview: dict | None = None
         self.numbering: dict | None = None
@@ -380,6 +377,7 @@ class Organizer:
         finally:
             self._task = None
             self._pass.release()
+            self._wake.set()  # lo elegido durante la pasada sube ya, sin esperar a la siguiente vuelta
         try:
             self.save()
         except OSError as e:
@@ -395,32 +393,39 @@ class Organizer:
         if not isinstance(channels, list):
             raise ValueError("estado inesperado")
         now = self._clock()
-        playing = {str(c["channel_id"]): c.get("stream_id") for c in channels if isinstance(c, dict) and c.get("channel_id")}
-        with self._lock:
-            # Los elegidos con /source ya los avisó él al momento.
-            moved = [u for u, sid in playing.items() if self._playing.get(u, sid) != sid and (u, sid) not in self._chosen]
-            self._playing = playing
-        for uuid in moved:
-            try:
-                self._switched(uuid)
-            except Exception as e:  # noqa: BLE001 - el aviso al diferido no puede parar la muestra
-                log.warning("organizador: no se pudo avisar del cambio de origen de %s: %s", uuid, e)
         with self._lock:
             self._chosen = {k: t for k, t in self._chosen.items() if t > now}
             self.state["origenes"], self._runs, switched = origenes.observe(
                 self.state["origenes"], self._runs, channels, now, set(self._chosen), self._measured)
-        if not self.state["encendido"]:
-            return
-        # Durante una pasada esperan: la escribiría encima con el orden que leyó al empezar.
-        self._waiting += switched
-        if self._pass.locked():
-            return
-        switched, self._waiting = self._waiting, []
+        with self._lock:
+            self._waiting += switched
+        self.drain()
+
+    def drain(self) -> None:
+        """Sube a primero los orígenes de la cola (cambios vistos en la muestra y elegidos en /source), en su orden.
+        Durante una pasada esperan: la escribiría encima con el orden que leyó al empezar. Apagado, se tiran."""
+        with self._lock:
+            if not self.state["encendido"]:
+                self._waiting = []
+                return
+            if self._pass.locked():
+                return
+            switched, self._waiting = self._waiting, []
         for uuid, sid in switched:
             try:
                 self._promote(uuid, sid)
             except Exception as e:  # uno que falla no deja sin subir a los demás
                 log.warning("organizador: no se pudo subir el origen %s: %s", sid, e)
+
+    def promote(self, uuid: str, sid: int) -> None:
+        """El origen elegido a mano desde /source pasa a primero: a la cola de la muestra, que se despierta ya. Si el canal
+        se para y se reabre, Dispatcharr arranca por el primero y sin esto volvería al de antes. Solo escribe el hilo
+        de la muestra, en el orden en que se eligieron."""
+        if not self.state["encendido"]:
+            return
+        with self._lock:
+            self._waiting.append((uuid, sid))
+        self._wake.set()
 
     def _promote(self, uuid: str, sid: int) -> None:
         found = self._api("POST", "/api/channels/channels/by-uuids/", {"uuids": [uuid]})
@@ -618,6 +623,7 @@ class Organizer:
                 if not failing:
                     log.warning("organizador: muestra fallida: %s", e)
                 failing = True
+                self.drain()  # lo elegido en /source no depende de leer el estado
             if self.state["encendido"] and self.due() and self._pass.acquire(blocking=False):
                 self._task = "night"
                 self._run(False)
@@ -627,10 +633,12 @@ class Organizer:
                 except OSError as e:
                     log.error("organizador: no se pudo guardar: %s", e)
                 saved = self._clock()
-            self._stop.wait(poll)
+            self._wake.wait(poll)  # o antes, si /source dejó un elegido por subir
+            self._wake.clear()
 
     def close(self) -> None:
         self._stop.set()
+        self._wake.set()
         try:
             self.save()
         except OSError as e:
