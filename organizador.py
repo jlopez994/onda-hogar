@@ -194,6 +194,7 @@ class Organizer:
         self._chosen: dict[tuple[str, int], float] = {}
         self._runs: dict = {}
         self._waiting: list[tuple[str, int]] = []
+        self._wake = threading.Event()
         self._task: str | None = None
         self.preview: dict | None = None
         self.numbering: dict | None = None
@@ -398,36 +399,26 @@ class Organizer:
         if not self.state["encendido"]:
             return
         # Durante una pasada esperan: la escribiría encima con el orden que leyó al empezar.
-        self._waiting += switched
-        if self._pass.locked():
-            return
-        switched, self._waiting = self._waiting, []
+        with self._lock:
+            self._waiting += switched
+            if self._pass.locked():
+                return
+            switched, self._waiting = self._waiting, []
         for uuid, sid in switched:
             try:
                 self._promote(uuid, sid)
             except Exception as e:  # uno que falla no deja sin subir a los demás
                 log.warning("organizador: no se pudo subir el origen %s: %s", sid, e)
 
-    def promote(self, uuid: str, sid: int) -> threading.Thread | None:
-        """El origen elegido a mano desde /source pasa a primero ya, en otro hilo (son varias consultas y /source tiene
-        plazo): si el canal se para y se reabre, Dispatcharr arranca por el primero y volvería al de antes. Con una
-        pasada en marcha espera a que acabe, como en la muestra."""
+    def promote(self, uuid: str, sid: int) -> None:
+        """El origen elegido a mano desde /source pasa a primero: a la cola de la muestra, que se despierta ya. Si el canal
+        se para y se reabre, Dispatcharr arranca por el primero y sin esto volvería al de antes. Solo escribe el hilo
+        de la muestra, en el orden en que se eligieron."""
         if not self.state["encendido"]:
-            return None
-
-        def run() -> None:
-            if not self._pass.acquire(blocking=False):
-                self._waiting.append((uuid, sid))
-                return
-            try:
-                self._promote(uuid, sid)
-            except Exception as e:  # noqa: BLE001 - el cambio ya está hecho; la muestra lo volverá a intentar
-                log.warning("organizador: no se pudo subir el origen elegido %s: %s", sid, e)
-            finally:
-                self._pass.release()
-        thread = threading.Thread(target=run, daemon=True)
-        thread.start()
-        return thread
+            return
+        with self._lock:
+            self._waiting.append((uuid, sid))
+        self._wake.set()
 
     def _promote(self, uuid: str, sid: int) -> None:
         found = self._api("POST", "/api/channels/channels/by-uuids/", {"uuids": [uuid]})
@@ -634,10 +625,12 @@ class Organizer:
                 except OSError as e:
                     log.error("organizador: no se pudo guardar: %s", e)
                 saved = self._clock()
-            self._stop.wait(poll)
+            self._wake.wait(poll)  # o antes, si /source dejó un elegido por subir
+            self._wake.clear()
 
     def close(self) -> None:
         self._stop.set()
+        self._wake.set()
         try:
             self.save()
         except OSError as e:

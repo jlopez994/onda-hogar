@@ -206,17 +206,24 @@ class Muestras(Base):
     def test_el_elegido_a_mano_pasa_ya_a_primero_y_apagado_no_toca_nada(self):
         api = FakeApi([ch(1, "Uno", [1, 2, 9])], [s(1, "UNO"), s(2, "UNO", account=2), s(9, "Carta", is_custom=True)])
         o = self.make(api)
+        api.status = {"channels": []}
+        o.promote("uuid-1", 2)
+        self.assertTrue(o._wake.is_set())  # la muestra se despierta ya
         with self.assertLogs("onda-home", "INFO"):
-            o.promote("uuid-1", 2).join()
+            o.sample()
         self.assertEqual(api.channels[1]["streams"], [2, 1, 9])
-        o.promote("uuid-1", 9).join()  # la carta no
+        o.promote("uuid-1", 9)  # la carta no
+        o.sample()
         self.assertEqual(api.channels[1]["streams"], [2, 1, 9])
-        o._pass.acquire()  # con una pasada en marcha, espera a la muestra
-        o.promote("uuid-1", 1).join()
-        o._pass.release()
-        self.assertEqual((api.channels[1]["streams"], o._waiting), ([2, 1, 9], [("uuid-1", 1)]))
+        o.promote("uuid-1", 1)  # dos seguidos: queda el último
+        o.promote("uuid-1", 2)
+        with self.assertLogs("onda-home", "INFO"):
+            o.sample()
+        self.assertEqual(api.channels[1]["streams"], [2, 1, 9])
         o.state["encendido"] = False
-        self.assertIsNone(o.promote("uuid-1", 1))
+        o.promote("uuid-1", 1)
+        o.sample()
+        self.assertEqual(api.channels[1]["streams"], [2, 1, 9])
 
     def test_tras_un_cambio_por_fallo_el_nuevo_va_primero(self):
         api = FakeApi([ch(1, "Uno", [1, 2, 9])], [s(1, "UNO"), s(2, "UNO", account=2), s(9, "Carta", is_custom=True)])
