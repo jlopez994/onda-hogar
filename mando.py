@@ -5,6 +5,7 @@ móvil lista las teles vistas hace poco y les deja órdenes. Todo en memoria: un
 """
 from __future__ import annotations
 
+import re
 import threading
 import time
 import unicodedata
@@ -42,6 +43,41 @@ def _int(v: object, lo: int, hi: int) -> int:
     return v
 
 
+VIAS = {"ts", "diferido", "grabacion"}
+RESOLUTION_RE = re.compile(r"[1-9][0-9]{1,4}x[1-9][0-9]{1,4}")
+
+
+def _num(v: object, hi: float) -> float | None:
+    """Cifra que la tele aún no sabe (None) o un número entre 0 y `hi`."""
+    if v is None:
+        return None
+    if type(v) not in (int, float) or not 0 <= v <= hi:  # type(): fuera los bool
+        raise Invalid("cifra")
+    return round(float(v), 1)
+
+
+def clean_stats(raw: object) -> dict:
+    """Lo que el reproductor de la tele mide, como en su pantalla Señal. Una cifra que aún no tiene va a None."""
+    if not isinstance(raw, dict):
+        raise Invalid("stats")
+    if raw.get("via") not in VIAS:
+        raise Invalid("via")
+    res = raw.get("resolution")
+    if res is not None and not (isinstance(res, str) and RESOLUTION_RE.fullmatch(res)):
+        raise Invalid("resolution")
+    dropped = raw.get("dropped")
+    return {
+        "via": raw["via"],
+        "resolution": res,
+        "fps": _num(raw.get("fps"), 240),
+        "dropped": None if dropped is None else _int(dropped, 0, 10**9),
+        "buffer_s": _num(raw.get("buffer_s"), 7200),
+        "kbps": _num(raw.get("kbps"), 1_000_000),
+        "video": _text(raw.get("video"), 40),
+        "audio": _text(raw.get("audio"), 40),
+    }
+
+
 def clean_state(raw: object) -> dict:
     """Lo que la tele cuenta de sí misma, recortado a lo que el móvil enseña."""
     if not isinstance(raw, dict):
@@ -58,6 +94,7 @@ def clean_state(raw: object) -> dict:
         "behind_s": round(float(behind)),
         # None: tele que no lo cuenta, y el móvil no ofrece cambiarlo.
         "direct": raw["direct"] if isinstance(raw.get("direct"), bool) else None,
+        "stats": clean_stats(raw.get("stats")),
     }
 
 

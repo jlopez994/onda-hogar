@@ -750,7 +750,7 @@ class OndaTest(unittest.TestCase):
 
     def test_origen_de_lo_que_ve_una_tele_del_mando_de_otro_usuario(self) -> None:
         self.assertEqual(self.sources("carol", XC_USERS["carol"], 1)[0], 404)
-        tele = {"username": "alice", "password": XC_USERS["alice"], "device": "tele", "kind": "androidtv", "state": {"channel": 1}}
+        tele = {"username": "alice", "password": XC_USERS["alice"], "device": "tele", "kind": "androidtv", "state": {"channel": 1, "stats": {"via": "ts"}}}
         self.assertEqual(self.call("POST", s.PATH_REMOTE_TV, tele)[0], 200)
         self.assertEqual(self.sources("carol", XC_USERS["carol"], 1)[0], 200)
         self.assertEqual(self.source("carol", XC_USERS["carol"], 10)[:2], (200, {"ok": True, "source": 10}))
@@ -825,7 +825,8 @@ class OndaTest(unittest.TestCase):
     def test_mando_de_punta_a_punta(self) -> None:
         cred = {"username": "alice", "password": XC_USERS["alice"]}
         tele = {**cred, "device": "lg-salon", "name": "Salón", "kind": "lg",
-                "state": {"channel": 7, "name": "Telecinco", "title": "Informativos", "paused": False, "behind_s": 0}}
+                "state": {"channel": 7, "name": "Telecinco", "title": "Informativos", "paused": False, "behind_s": 0,
+                          "stats": {"via": "diferido", "resolution": "1920x1080", "fps": 50, "buffer_s": 4}}}
         self.assertEqual(self.call("POST", s.PATH_REMOTE_TV, tele)[:2], (200, {"orders": []}))
         status, body, _ = self.call("POST", s.PATH_REMOTE_TVS, {**cred, "device": "pixel"})
         self.assertEqual((status, [(t["device"], t["state"]["channel"]) for t in body["teles"]]), (200, [("lg-salon", 7)]))
@@ -842,7 +843,7 @@ class OndaTest(unittest.TestCase):
         self.assertEqual(self.call("POST", s.PATH_REMOTE_TVS, {**cred, "password": "mala"})[0], 401)
 
     def test_mando_otro_usuario_ve_y_manda(self) -> None:
-        tele = {"username": "alice", "password": XC_USERS["alice"], "device": "lg-salon", "kind": "lg", "state": {"channel": 7}}
+        tele = {"username": "alice", "password": XC_USERS["alice"], "device": "lg-salon", "kind": "lg", "state": {"channel": 7, "stats": {"via": "ts"}}}
         self.call("POST", s.PATH_REMOTE_TV, tele)
         bob = {"username": "bob", "password": XC_USERS["bob"], "device": "pixel"}
         self.assertEqual([t["device"] for t in self.call("POST", s.PATH_REMOTE_TVS, bob)[1]["teles"]], ["lg-salon"])

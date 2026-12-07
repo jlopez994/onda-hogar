@@ -11,7 +11,9 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import mando as m  # noqa: E402
 
-STATE = {"channel": 7, "name": "Noticias", "title": None, "paused": False, "behind_s": 0}
+STATS = {"via": "ts", "resolution": "1920x1080", "fps": 25.0, "dropped": 3, "buffer_s": 9.6, "kbps": 6120.0,
+         "video": "h264", "audio": "aac"}
+STATE = {"channel": 7, "name": "Noticias", "title": None, "paused": False, "behind_s": 0, "stats": STATS}
 
 
 class Remote(unittest.TestCase):
@@ -111,3 +113,22 @@ class Wait(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Estadisticas(unittest.TestCase):
+    def test_se_guardan_redondeadas_y_lo_que_aun_no_se_sabe_va_a_none(self):
+        self.assertEqual(m.clean_state(STATE)["stats"], STATS)
+        blank = {"via": "diferido"}
+        self.assertEqual(m.clean_stats(blank), {"via": "diferido", "resolution": None, "fps": None, "dropped": None,
+                                               "buffer_s": None, "kbps": None, "video": None, "audio": None})
+        self.assertEqual(m.clean_stats({**STATS, "fps": 24.976})["fps"], 25.0)
+
+    def test_sin_stats_o_con_cifras_raras_no_vale(self):
+        for bad in ({k: v for k, v in STATE.items() if k != "stats"}, {**STATE, "stats": None}):
+            with self.assertRaises(m.Invalid):
+                m.clean_state(bad)
+        for k, v in (("via", "vhs"), ("resolution", "1080p"), ("fps", -1), ("fps", True), ("dropped", 1.5),
+                     ("buffer_s", 99999), ("kbps", "6000")):
+            with self.subTest(k=k), self.assertRaises(m.Invalid):
+                m.clean_stats({**STATS, k: v})
+
