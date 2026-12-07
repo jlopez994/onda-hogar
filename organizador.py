@@ -12,7 +12,7 @@ import threading
 import time
 import urllib.parse
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import clasificar
 import origenes
@@ -25,6 +25,17 @@ SAVE_EVERY = 300.0
 PAGE = 500
 # Un cambio pedido desde /source se ve en la siguiente muestra, o tras la noche si coincide con ella.
 CHOSEN_TTL = 900.0
+# «Ordenar ahora» como mucho cada 15 min: una pasada pagina todos los canales y streams de Dispatcharr.
+RUN_EVERY = 900.0
+CHANGES_KEPT = 20
+
+
+class Busy(Exception):
+    """Ya hay una pasada en marcha."""
+
+
+class TooSoon(Exception):
+    """La última pasada empezó hace menos de RUN_EVERY."""
 
 
 def listing(api: Callable, path: str) -> list:
@@ -64,7 +75,45 @@ def load_state(path: str) -> dict:
     return {"origenes": dicts(data.get("origenes")), "canales": dicts(data.get("canales")),
             "iconos": [x for x in data.get("iconos") or [] if type(x) is int],
             "iconos_epg": [x for x in data.get("iconos_epg") or [] if type(x) is int],
-            "noche": data.get("noche") if isinstance(data.get("noche"), str) else ""}
+            "noche": data.get("noche") if isinstance(data.get("noche"), str) else "",
+            "encendido": data.get("encendido") is not False,
+            "ultima": data.get("ultima") if isinstance(data.get("ultima"), dict) and _num(data["ultima"].get("at")) else None,
+            "cambios": [x for x in data.get("cambios") or [] if isinstance(x, dict) and _num(x.get("at"))][:CHANGES_KEPT]}
+
+
+def _num(v: object) -> float | None:
+    return float(v) if type(v) in (int, float) else None
+
+
+def _iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def next_night(now: float, hour: int, done: str) -> float:
+    """Cuándo toca la próxima noche, como la ve due(): a su hora, salvo que hoy (UTC) ya se hiciera o ya pasara la hora."""
+    at = datetime.fromtimestamp(now, timezone.utc)
+    today = at.replace(hour=hour, minute=0, second=0, microsecond=0)
+    if at.hour <= hour and done != at.date().isoformat():
+        return today.timestamp()
+    return (today + timedelta(days=1)).timestamp()
+
+
+def can_run(last: dict | None, now: float) -> bool:
+    return last is None or now - last["at"] >= RUN_EVERY
+
+
+def summary(state: dict, now: float, hour: int, running: bool) -> dict:
+    """Lo que ve la app en «Tu servidor» (docs/api.md, «Organizador»)."""
+    last = state["ultima"]
+    return {
+        "enabled": state["encendido"], "reason": None, "running": running,
+        "last": last and {"at": _iso(last["at"]), "manual": bool(last.get("a_mano")), "failed": bool(last.get("fallo")),
+                          **{k: int(last.get(v) or 0) for k, v in (("reordered", "ordenados"), ("icons", "iconos"),
+                                                                    ("cleaned", "limpiados"))}},
+        "next": _iso(next_night(now, hour, state["noche"])) if state["encendido"] else None,
+        "changes": [{"at": _iso(c["at"]), "channel": str(c.get("canal") or ""), "source": str(c.get("origen") or "")}
+                    for c in state["cambios"]],
+    }
 
 
 def save_state(path: str, state: dict) -> None:
@@ -86,6 +135,7 @@ class Organizer:
         self._api, self._path, self._rules_path, self.hour = api, os.path.join(folder, STATE_FILE), rules_path, hour
         self._favorites, self._measured, self._clock = favorites, measured, clock
         self._lock = threading.Lock()
+        self._pass = threading.Lock()
         self._stop = threading.Event()
         self._chosen: dict[tuple[str, int], float] = {}
         self._runs: dict = {}
@@ -102,6 +152,53 @@ class Organizer:
         with self._lock:
             self._chosen[(uuid, sid)] = self._clock() + CHOSEN_TTL
 
+    def set_enabled(self, on: bool) -> None:
+        """Apagado no escribe en Dispatcharr (ni la noche ni la subida tras un fallo) pero sigue midiendo. OSError si no
+        se puede guardar, y entonces no cambia."""
+        with self._lock:
+            was, self.state["encendido"] = self.state["encendido"], on
+        try:
+            self.save()
+        except OSError:
+            with self._lock:
+                self.state["encendido"] = was
+            raise
+
+    def summary(self) -> dict:
+        with self._lock:
+            return summary(self.state, self._clock(), self.hour, self._pass.locked())
+
+    def start(self) -> None:
+        """«Ordenar ahora»: la pasada de la noche en otro hilo. Busy o TooSoon si no toca."""
+        if not self._pass.acquire(blocking=False):
+            raise Busy
+        if not can_run(self.state["ultima"], self._clock()):
+            self._pass.release()
+            raise TooSoon
+        threading.Thread(target=self._run, args=(True,), daemon=True).start()
+
+    def _run(self, manual: bool) -> None:
+        """Una pasada con `_pass` ya cogido; deja su resultado en `ultima`. La noche cuenta como hecha aunque falle: no
+        se reintenta en bucle."""
+        at = self._clock()
+        try:
+            try:
+                counts = self.nightly()
+                last = {"at": at, "a_mano": manual, "ordenados": counts["ordenados"], "iconos": counts["iconos"],
+                        "limpiados": counts["borrados"] + counts["iconos_borrados"]}
+            except Exception as e:
+                log.error("organizador: la pasada ha fallado: %s", e)
+                last = {"at": at, "a_mano": manual, "fallo": True}
+            with self._lock:
+                self.state["ultima"] = last
+                self.state["noche"] = datetime.fromtimestamp(at, timezone.utc).date().isoformat()
+        finally:
+            self._pass.release()
+        try:
+            self.save()
+        except OSError as e:
+            log.error("organizador: no se pudo guardar: %s", e)
+
     def _list(self, path: str) -> list:
         return listing(self._api, path)
 
@@ -116,6 +213,8 @@ class Organizer:
             self._chosen = {k: t for k, t in self._chosen.items() if t > now}
             self.state["origenes"], self._runs, switched = origenes.observe(
                 self.state["origenes"], self._runs, channels, now, set(self._chosen), self._measured)
+        if not self.state["encendido"]:
+            return
         for uuid, sid in switched:
             try:
                 self._promote(uuid, sid)
@@ -133,6 +232,11 @@ class Organizer:
         if (new := origenes.promoted(ch["streams"], sid)) is not None:
             self._api("PATCH", f"/api/channels/channels/{ch['id']}/", {"streams": new})
             log.info("organizador: canal %s, el origen %s pasa a primero tras el cambio", ch["id"], sid)
+            name = next((x.get("name") for x in streams if isinstance(x, dict) and x.get("id") == sid), None) \
+                if isinstance(streams, list) else None
+            change = {"at": self._clock(), "canal": ch.get("name"), "origen": name}
+            with self._lock:
+                self.state["cambios"] = [change, *self.state["cambios"]][:CHANGES_KEPT]
 
     def _rules(self) -> clasificar.Rules:
         try:
@@ -157,13 +261,14 @@ class Organizer:
             raise ValueError(f"la lista de streams no trae {len(missing)} que usan los canales: hoy no se toca nada")
         night = datetime.fromtimestamp(self._clock(), timezone.utc).date().isoformat()
         with self._lock:
-            self.state["origenes"] = origenes.nightly(self.state["origenes"], set(by_id))
+            # Una pasada a mano el mismo día no vuelve a rebajar lo medido.
+            self.state["origenes"] = origenes.nightly(self.state["origenes"], set(by_id), self.state["noche"] != night)
             origins, known = self.state["origenes"], self.state["canales"]
         plan = clasificar.classify(channels, streams, groups, rules, known)
         if plan["ambiguous"]:
             log.warning("organizador: %d claves son de más de un canal y sus orígenes nuevos no van a ninguno: %s",
                         len(plan["ambiguous"]), ", ".join(plan["ambiguous"][:10]))
-        counts = {"borrados": 0, "creados": 0, "ordenados": 0, "iconos": 0}
+        counts = {"borrados": 0, "creados": 0, "ordenados": 0, "iconos": 0, "iconos_borrados": 0}
         # Lo de un canal que hoy no se completa (configuración rota, fuera de ámbito) se guarda: si no, mañana volvería
         # a poner lo que se quitó a mano.
         alive = {str(c["id"]): c.get("uuid") for c in channels if c["id"] not in plan["delete"]}
@@ -239,7 +344,8 @@ class Organizer:
                 icons[cid] = change["icon"]
         if links:
             self._api("POST", "/api/channels/channels/batch-set-epg/", {"associations": links})
-        counts["iconos"] = self._icons([c for c in channels if not rules.ignored(c) and c["id"] not in gone], icons)
+        counts["iconos"], counts["iconos_borrados"] = self._icons(
+            [c for c in channels if not rules.ignored(c) and c["id"] not in gone], icons)
         with self._lock:
             self.state["canales"] = canales
             self.state["noche"] = night
@@ -247,9 +353,9 @@ class Organizer:
         log.info("organizador: noche hecha %s", json.dumps(counts))
         return counts
 
-    def _icons(self, channels: list[dict], wanted: dict[int, str]) -> int:
+    def _icons(self, channels: list[dict], wanted: dict[int, str]) -> tuple[int, int]:
         """Pone los iconos (`wanted`: canal -> URL); los canales sin ninguno y con EPG, el del EPG. Borra los que creó
-        él y ya no usa nadie."""
+        él y ya no usa nadie. Devuelve cuántos puso y cuántos borró."""
         logos = self._list("/api/channels/logos/")
         by_url = {lg.get("url"): lg for lg in logos}
         mine = set(self.state["iconos"])
@@ -273,14 +379,16 @@ class Organizer:
             done += len(from_epg)
         used = {lg.get("id") for lg in logos if lg.get("channel_count")} | set(current.values()) | {
             by_url[u]["id"] for u in wanted.values()}
+        removed = 0
         for lid in sorted(mine - used):
             if any(lg.get("id") == lid for lg in logos):
                 self._api("DELETE", f"/api/channels/logos/{lid}/")
+                removed += 1
             mine.discard(lid)
         with self._lock:
             self.state["iconos"] = sorted(mine)
             self.state["iconos_epg"] = sorted((tried | set(from_epg)) & set(current))
-        return done
+        return done, removed
 
     def due(self) -> bool:
         now = datetime.fromtimestamp(self._clock(), timezone.utc)
@@ -296,13 +404,8 @@ class Organizer:
                 if not failing:
                     log.warning("organizador: muestra fallida: %s", e)
                 failing = True
-            if self.due():
-                try:
-                    self.nightly()
-                except Exception as e:
-                    log.error("organizador: la noche ha fallado: %s", e)
-                    with self._lock:  # no se reintenta en bucle: mañana otra vez
-                        self.state["noche"] = datetime.fromtimestamp(self._clock(), timezone.utc).date().isoformat()
+            if self.state["encendido"] and self.due() and self._pass.acquire(blocking=False):
+                self._run(False)
             if self._clock() - saved > SAVE_EVERY:
                 try:
                     self.save()

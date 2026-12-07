@@ -54,9 +54,13 @@ PATH_RECORDING = "/onda/v1/recording/"
 PATH_REMOTE_TV = "/onda/v1/mando/tele"
 PATH_REMOTE_TVS = "/onda/v1/mando/teles"
 PATH_REMOTE_ORDER = "/onda/v1/mando/orden"
+PATH_ORGANIZER = "/onda/v1/organizador"
 REMOTE_PATHS = {PATH_REMOTE_TV: "tv", PATH_REMOTE_TVS: "tvs", PATH_REMOTE_ORDER: "order"}
 OWN_PATHS = frozenset((PATH_HEALTH, PATH_RELEASE, PATH_NOW, PATH_REPORT, PATH_SOURCES, PATH_SOURCE, PATH_SOURCE_FAVORITE,
-                       PATH_RECORDINGS, PATH_RECORD, PATH_RECORD_DELETE, PATH_RECORD_STOP, PATH_RECORD_KEEP, *REMOTE_PATHS))
+                       PATH_RECORDINGS, PATH_RECORD, PATH_RECORD_DELETE, PATH_RECORD_STOP, PATH_RECORD_KEEP, PATH_ORGANIZER,
+                       *REMOTE_PATHS))
+# user_level de Dispatcharr desde el que es admin (su permiso IsAdmin).
+ADMIN_LEVEL = 10
 # El trozo de Dispatcharr (grabación en curso) o el del HLS rehecho de un .mkv.
 REC_SEGMENT_RE = re.compile(r"seg_\d{1,10}\.ts")
 MAX_RECORDING = 6 * 3600
@@ -138,6 +142,8 @@ class Config:
     organizer_dir: str = "/var/onda/organizador"
     organizer_config: str = "/etc/onda/organizador.toml"
     organizer_hour: int = 4
+    # La app lo consulta al abrir Ajustes y cada pocos segundos mientras ordena.
+    organizer_max: int = 30
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -322,9 +328,9 @@ def _admin(cfg: Config, method: str, path: str, body: dict | None = None):
         raise UpstreamError(type(e).__name__) from None
 
 
-def _user_ids(cfg: Config, usernames: set[str]) -> dict[str, str]:
-    """username -> id de Dispatcharr de los que existan, en una sola pasada (sigue la paginación si la hay)."""
-    found: dict[str, str] = {}
+def _users(cfg: Config, usernames: set[str]) -> dict[str, dict]:
+    """username -> usuario de Dispatcharr de los que existan, en una sola pasada (sigue la paginación si la hay)."""
+    found: dict[str, dict] = {}
     path = "/api/accounts/users/"
     for _ in range(50):
         page = _admin(cfg, "GET", path)
@@ -334,12 +340,16 @@ def _user_ids(cfg: Config, usernames: set[str]) -> dict[str, str]:
         for u in users:
             # Sin id, «None» casaría con los clientes sin user_id.
             if isinstance(u, dict) and u.get("username") in usernames and u.get("id") is not None:
-                found[str(u["username"])] = str(u.get("id"))
+                found[str(u["username"])] = u
         nxt = page.get("next") if isinstance(page, dict) else None
         if len(found) == len(usernames) or not nxt:
             break
         path = urllib.parse.urlsplit(nxt)._replace(scheme="", netloc="").geturl()
     return found
+
+
+def _user_ids(cfg: Config, usernames: set[str]) -> dict[str, str]:
+    return {name: str(u["id"]) for name, u in _users(cfg, usernames).items()}
 
 
 def _user_id(cfg: Config, username: str) -> str:
@@ -745,6 +755,46 @@ def source_favorite(
         return {"ok": True, "source": wanted, "favorite": mark}, "ok"
     status, payload, result, user, device = _as_user(cfg, limiter, source_limiter, ip, raw, act)
     return status, payload, f"{result} canal={channel or '-'} origen={wanted or '-'} favorito={mark}", user, device
+
+
+def organizer(cfg: Config, limiter: RateLimiter, organizer_limiter: RateLimiter, ip: str, raw: bytes,
+              org: "organizador.Organizer | None", off: str) -> tuple[int, dict, str, str, str]:
+    """Estado del organizador y sus acciones (`run`, `enabled`), solo para admins de Dispatcharr. `off`: por qué no hay."""
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        data = None
+    action = data.get("action") if isinstance(data, dict) else None
+
+    def act(c: Config, user: str) -> tuple[dict, str]:
+        found = _users(c, {user}).get(user)
+        if found is None:
+            raise UpstreamError("usuario no encontrado")
+        level = found.get("user_level")
+        if type(level) is not int or level < ADMIN_LEVEL:
+            raise Rejected(403, "solo_administradores")
+        if action not in (None, "run", "enabled") or (action == "enabled" and _flag(raw, "value") is None):
+            raise Rejected(400, "peticion_invalida")
+        if org is None:
+            if action is not None:
+                raise Rejected(409, "organizador_apagado")
+            return {"enabled": False, "reason": off, "running": False, "last": None, "next": None, "changes": []}, f"off({off})"
+        if action == "run":
+            try:
+                org.start()
+            except organizador.Busy:
+                raise Rejected(409, "ocupado") from None
+            except organizador.TooSoon:
+                raise Rejected(409, "recien_ordenado") from None
+        elif action == "enabled":
+            try:
+                org.set_enabled(bool(_flag(raw, "value")))
+            except OSError as e:
+                log.error("organizador: no se pudo guardar el interruptor: %s", e)
+                raise Rejected(500, "no_se_pudo_guardar") from None
+        return org.summary(), "ok" if action is None else f"ok({action})"
+
+    return _as_user(cfg, limiter, organizer_limiter, ip, raw, act)
 
 
 def release(cfg: Config, limiter: RateLimiter, release_limiter: RateLimiter, ip: str, raw: bytes) -> tuple[int, dict, str, str, str]:
@@ -1338,6 +1388,10 @@ class Handler(BaseHTTPRequestHandler):
         elif path == PATH_RECORD_KEEP and method == "POST":
             srv = self.server
             self._answer("record_keep", lambda ip, raw: record_keep(srv.cfg, srv.limiter, srv.record_limiter, ip, raw, srv.rules))
+        elif path == PATH_ORGANIZER and method == "POST":
+            srv = self.server
+            self._answer("organizador", lambda ip, raw: organizer(srv.cfg, srv.limiter, srv.organizer_limiter, ip, raw,
+                                                                  srv.organizer, srv.organizer_off))
         elif path in REMOTE_PATHS and method == "POST":
             srv = self.server
             what = REMOTE_PATHS[path]
@@ -1481,6 +1535,8 @@ def make_server(cfg: Config, host: str = "0.0.0.0", limiter: RateLimiter | None 
         older=timedelta(days=cfg.recordings_keep_days) if cfg.recordings_keep_days > 0 else None,
     )
     server.organizer = None  # lo pone main: escribe en disco y habla con Dispatcharr en segundo plano
+    server.organizer_off = "apagado_en_servidor"
+    server.organizer_limiter = RateLimiter(cfg.organizer_max, cfg.rate_window)
     server.extension = extension or Extension()
     server.extension.setup(server)
     return server
@@ -1497,6 +1553,7 @@ def start_organizer(server: Server) -> None:
             favorites=lambda: _favorites(cfg)[1], measured=server.extension.measured)
     except OSError as e:  # sin disco no hay histéresis: mejor no ordenar que ordenar a ciegas
         log.error("organizador apagado: su carpeta %s no se puede escribir (%s)", cfg.organizer_dir, e)
+        server.organizer_off = "sin_carpeta"
         return
     threading.Thread(target=server.organizer.loop, daemon=True).start()
     log.info("organizador encendido: noche a las %02d:00 UTC", cfg.organizer_hour)

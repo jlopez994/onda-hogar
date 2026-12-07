@@ -22,9 +22,11 @@ Siempre `{"error": "<código>"}`:
 |---|---|---|
 | 400 | `peticion_invalida` | cuerpo o parámetros que no valen |
 | 401 | `credenciales_invalidas` | usuario o contraseña mala |
+| 403 | `solo_administradores` | la ruta es de admins de Dispatcharr y el usuario no lo es |
 | 404 | `no_existe`, `no_lo_estas_viendo`, `tele_no_conectada`, `no_encontrado` | según la ruta |
-| 409 | `ocupado`, `origen_no_valido`, `no_esta_grabando`, `otro_canal` | según la ruta |
+| 409 | `ocupado`, `origen_no_valido`, `no_esta_grabando`, `otro_canal`, `organizador_apagado`, `recien_ordenado` | según la ruta |
 | 429 | `demasiados_intentos` | límite de intentos |
+| 500 | `no_se_pudo_guardar` | el organizador no pudo escribir en su carpeta |
 | 502 | `dispatcharr_no_disponible` | Dispatcharr caído o con una respuesta rara |
 | 503 | `no_configurado`, `sin_sitio` | sin clave de API; sin plazas o disco para el diferido |
 
@@ -117,8 +119,8 @@ Dispatcharr.
 
 ## Organizador
 
-Sin ruta propia: un hilo del servicio (`organizador.py`) que necesita la clave de API y su carpeta escribible
-(`ORGANIZADOR_DIR`, `/var/onda/organizador`); `ORGANIZADOR=0` lo apaga.
+Un hilo del servicio (`organizador.py`) que necesita la clave de API y su carpeta escribible
+(`ORGANIZADOR_DIR`, `/var/onda/organizador`); `ORGANIZADOR=0` lo apaga del todo.
 
 - Cada 15 s lee `/proxy/ts/status` y apunta por origen, en `estado.json` y sin nada de quién lo ve, el tiempo visto, el
   tiempo por debajo de tiempo real (`ffmpeg_speed < 1`, pasados los primeros 20 s) o en búfer, los cambios de origen que
@@ -135,6 +137,33 @@ Sin ruta propia: un hilo del servicio (`organizador.py`) que necesita la clave d
   `crear = true` crea los que faltan, y aplica las excepciones por canal. No vuelve a poner un origen que se quitó a
   mano, solo borra los canales que creó él cuando se quedan sin orígenes y no toca los automáticos de Dispatcharr ni los
   números de `ignorar`.
+
+### Desde la app
+
+`POST /onda/v1/organizador` `{username,password,device,action?,value?}`, solo para usuarios con `user_level` de admin
+(10) en Dispatcharr; los demás reciben `403 solo_administradores`. Sin `action` da el estado:
+
+```json
+{"enabled": true, "reason": null, "running": false,
+ "last": {"at": "2026-12-07T04:00:05Z", "manual": false, "failed": false, "reordered": 12, "icons": 3, "cleaned": 1},
+ "next": "2026-12-08T04:00:00Z",
+ "changes": [{"at": "2026-12-07T21:14:30Z", "channel": "Canal Uno", "source": "XX: UNO HD"}]}
+```
+
+Horas en UTC. `last` es la última pasada (`null` si aún no hubo): canales reordenados, iconos puestos y lo limpiado
+(canales suyos sin orígenes e iconos suyos sin usar), o `failed`. `next`, la próxima noche (`null` si está apagado).
+`changes`, los últimos 20 orígenes que subieron tras un fallo, el más nuevo primero.
+
+- `{"action":"run"}` lanza ya la pasada de la noche en segundo plano y devuelve el estado con `running: true`. Cuenta
+  como la de hoy (UTC): antes de su hora, esa noche ya no se repite, y una segunda el mismo día no vuelve a rebajar lo
+  medido. `409 ocupado` si hay una en marcha; `409 recien_ordenado` si la última empezó hace menos de 15 min.
+- `{"action":"enabled","value":false|true}` lo apaga o enciende (en `estado.json`, sobrevive a reinicios). Apagado
+  sigue midiendo pero no escribe en Dispatcharr: ni la noche ni la subida tras un fallo. «Ordenar ahora» funciona igual.
+
+Sin organizador en el servidor contesta `200` con `enabled: false`, `reason` (`apagado_en_servidor` con `ORGANIZADOR=0`,
+`sin_carpeta` si su carpeta no se puede escribir) y lo demás vacío; las acciones dan `409 organizador_apagado`. Sin clave
+de API, `503 no_configurado` como los demás extras: sin ella no se sabe quién es admin. Un servidor sin esta ruta da 404:
+las apps lo leen como «este servidor no lo tiene».
 
 ## Ampliarlo
 

@@ -8,8 +8,10 @@ import pathlib
 import re
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime, timezone
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import organizador as org  # noqa: E402
@@ -249,6 +251,114 @@ class Muestras(Base):
         self.assertFalse(o.due())
         o2 = self.make(FakeApi([], []), clock=lambda: at + 3600)
         self.assertFalse(o2.due())
+
+
+# El mismo ejemplo está en los tests de las apps (Android, LG y Apple): si cambia, cambia en todas.
+VECTOR = {"enabled": True, "reason": None, "running": False,
+          "last": {"at": "2026-12-07T04:00:05Z", "manual": False, "failed": False, "reordered": 12, "icons": 3, "cleaned": 1},
+          "next": "2026-12-08T04:00:00Z",
+          "changes": [{"at": "2026-12-07T21:14:30Z", "channel": "Canal Uno", "source": "XX: UNO HD"}]}
+
+
+def ts(*args):
+    return datetime(*args, tzinfo=timezone.utc).timestamp()
+
+
+class Mando(Base):
+    """Lo que ve y cambia la app en «Tu servidor»."""
+
+    def test_resumen_del_ejemplo_comun(self):
+        state = org.load_state("/no/existe")
+        state.update(noche="2026-12-07", ultima={"at": ts(2026, 12, 7, 4, 0, 5), "ordenados": 12, "iconos": 3, "limpiados": 1},
+                     cambios=[{"at": ts(2026, 12, 7, 21, 14, 30), "canal": "Canal Uno", "origen": "XX: UNO HD"}])
+        self.assertEqual(org.summary(state, ts(2026, 12, 7, 22), 4, False), VECTOR)
+        state["encendido"] = False
+        self.assertIsNone(org.summary(state, ts(2026, 12, 7, 22), 4, False)["next"])
+
+    def test_proxima_noche_como_due(self):
+        today, tomorrow = ts(2026, 12, 7, 4), ts(2026, 12, 8, 4)
+        self.assertEqual(org.next_night(ts(2026, 12, 7, 1), 4, "2026-12-06"), today)
+        self.assertEqual(org.next_night(ts(2026, 12, 7, 4, 30), 4, "2026-12-06"), today)  # toca ya
+        self.assertEqual(org.next_night(ts(2026, 12, 7, 4, 30), 4, "2026-12-07"), tomorrow)
+        self.assertEqual(org.next_night(ts(2026, 12, 7, 1), 4, "2026-12-07"), tomorrow)  # ya se ordenó a mano
+        self.assertEqual(org.next_night(ts(2026, 12, 7, 5), 4, "2026-12-06"), tomorrow)  # pasó la hora
+
+    def test_estado_nuevo_ida_y_vuelta(self):
+        o = self.make(FakeApi([], []))
+        o.state.update(encendido=False, ultima={"at": 5.0, "fallo": True}, cambios=[{"at": 1.0, "canal": "A", "origen": "B"}])
+        o.save()
+        back = org.load_state(os.path.join(self.dir, org.STATE_FILE))
+        self.assertEqual((back["encendido"], back["ultima"], back["cambios"]), (False, {"at": 5.0, "fallo": True}, o.state["cambios"]))
+        self.assertTrue(org.load_state("/no/existe")["encendido"])  # por defecto, encendido
+
+    def test_ordenar_ahora_en_otro_hilo_y_con_limite(self):
+        api = FakeApi([ch(1, "Uno", [1, 2])], [s(1, "UNO"), s(2, "UNO", account=2)])
+        t = [ts(2026, 12, 7, 12)]
+        o = self.make(api, clock=lambda: t[0])
+        o.start()
+        for _ in range(100):
+            if o.state["ultima"]:
+                break
+            time.sleep(0.02)
+        self.assertEqual(o.summary()["last"], {"at": "2026-12-07T12:00:00Z", "manual": True, "failed": False,
+                                               "reordered": 0, "icons": 0, "cleaned": 0})
+        self.assertEqual(o.state["noche"], "2026-12-07")
+        with self.assertRaises(org.TooSoon):
+            o.start()
+        t[0] += org.RUN_EVERY
+        o._pass.acquire()  # una pasada en marcha
+        with self.assertRaises(org.Busy):
+            o.start()
+        self.assertTrue(o.summary()["running"])
+
+    def test_pasada_fallida_se_apunta(self):
+        api = FakeApi([ch(1, "Uno", [77])], [s(1, "UNO")])  # el 77 no viene en la lista: no se toca nada
+        o = self.make(api, clock=lambda: ts(2026, 12, 7, 4, 1))
+        o._pass.acquire()
+        with self.assertLogs("onda-home", "ERROR"):
+            o._run(False)
+        self.assertTrue(o.summary()["last"]["failed"])
+        self.assertFalse(o._pass.locked())
+        self.assertFalse(o.due())  # no se reintenta en bucle
+
+    def test_a_mano_el_mismo_dia_no_rebaja_otra_vez(self):
+        api = FakeApi([ch(1, "Uno", [1])], [s(1, "UNO")])
+        o = self.make(api, clock=lambda: ts(2026, 12, 7, 12))
+        o.state["origenes"] = {"1": {"s": 100.0}}
+        o.nightly()
+        o.nightly()
+        self.assertEqual(o.state["origenes"]["1"]["s"], 90.0)
+
+    def test_apagado_mide_pero_no_sube_y_se_guarda(self):
+        api = FakeApi([ch(1, "Uno", [1, 2])], [s(1, "UNO"), s(2, "UNO", account=2)])
+        t = [1000.0]
+        o = self.make(api, clock=lambda: t[0])
+        o.set_enabled(False)
+        self.assertFalse(org.load_state(os.path.join(self.dir, org.STATE_FILE))["encendido"])
+        api.status = {"channels": [{"channel_id": "uuid-1", "stream_id": 1, "state": "active", "started_at": 990.0}]}
+        o.sample()
+        t[0] += 15
+        api.status["channels"][0]["stream_id"] = 2
+        o.sample()
+        self.assertEqual(api.channels[1]["streams"], [1, 2])
+        self.assertEqual(o.state["origenes"]["1"]["fallos"], 1)
+
+    def test_interruptor_que_no_se_puede_guardar_no_cambia(self):
+        o = self.make(FakeApi([], []))
+        with mock.patch.object(org, "save_state", side_effect=OSError("lleno")), self.assertRaises(OSError):
+            o.set_enabled(False)
+        self.assertTrue(o.state["encendido"])
+
+    def test_cambio_por_fallo_queda_apuntado(self):
+        api = FakeApi([ch(1, "Canal Uno", [1, 2])], [s(1, "XX: UNO"), s(2, "XX: UNO HD", account=2)])
+        t = [ts(2026, 12, 7, 21, 14, 15)]
+        o = self.make(api, clock=lambda: t[0])
+        api.status = {"channels": [{"channel_id": "uuid-1", "stream_id": 1, "state": "active", "started_at": t[0] - 10}]}
+        o.sample()
+        t[0] += 15
+        api.status["channels"][0]["stream_id"] = 2
+        o.sample()
+        self.assertEqual(o.summary()["changes"], VECTOR["changes"])
 
 
 if __name__ == "__main__":

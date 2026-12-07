@@ -25,7 +25,8 @@ XC_USERS = {"alice": "xc-alice-1234", "bob": "xc-bob-5678", "carol": "xc-carol-9
 ADMIN_KEY = "clave-admin"
 # Lo que devuelve la API de admin de 0.32.0: usuarios y estado del proxy (alice emite a la tele en dos canales).
 ADMIN_GET = {
-    "/api/accounts/users/": [{"id": 1, "username": "alice"}, {"id": 2, "username": "bob"}, {"id": 3, "username": "carol"}],
+    "/api/accounts/users/": [{"id": 1, "username": "alice", "user_level": 10}, {"id": 2, "username": "bob", "user_level": 0},
+                             {"id": 3, "username": "carol", "user_level": 1}],
     "/proxy/ts/status": {
         "count": 2,
         "channels": [
@@ -560,6 +561,40 @@ class OndaTest(unittest.TestCase):
                 s.start_organizer(srv)
             self.assertIsNone(srv.organizer)
             srv.server_close()
+
+    # --- organizador: «Tu servidor» en Ajustes, solo admins ---
+
+    def organizer(self, user: str, **extra):
+        return self.call("POST", s.PATH_ORGANIZER, {"username": user, "password": XC_USERS[user], "device": "Pixel 8", **extra})[:2]
+
+    def test_organizador_solo_para_admins(self) -> None:
+        for user in ("bob", "carol"):  # streamer y estándar
+            self.assertEqual(self.organizer(user), (403, {"error": "solo_administradores"}))
+        self.assertEqual(self.call("POST", s.PATH_ORGANIZER, {"username": "alice", "password": "mala", "device": "x"})[0], 401)
+        self.start_app(dataclasses.replace(self.cfg, api_key=""))
+        self.assertEqual(self.organizer("alice"), (503, {"error": "no_configurado"}))
+
+    def test_organizador_apagado_en_el_servidor(self) -> None:
+        self.assertEqual(self.organizer("alice"), (200, {"enabled": False, "reason": "apagado_en_servidor", "running": False,
+                                                         "last": None, "next": None, "changes": []}))
+        self.assertEqual(self.organizer("alice", action="run"), (409, {"error": "organizador_apagado"}))
+
+    def test_organizador_acciones(self) -> None:
+        import organizador
+        self.app.organizer = org = mock.Mock(summary=lambda: {"enabled": True})
+        self.assertEqual(self.organizer("alice"), (200, {"enabled": True}))
+        self.assertEqual(self.organizer("alice", action="run"), (200, {"enabled": True}))
+        org.start.assert_called_once_with()
+        self.assertEqual(self.organizer("alice", action="enabled", value=False)[0], 200)
+        org.set_enabled.assert_called_once_with(False)
+        for bad in ({"action": "borrar"}, {"action": "enabled"}, {"action": "enabled", "value": "no"}):
+            self.assertEqual(self.organizer("alice", **bad), (400, {"error": "peticion_invalida"}))
+        for exc, error in ((organizador.Busy, "ocupado"), (organizador.TooSoon, "recien_ordenado")):
+            org.start.side_effect = exc
+            self.assertEqual(self.organizer("alice", action="run"), (409, {"error": error}))
+        org.set_enabled.side_effect = OSError("lleno")
+        with self.assertLogs("onda-home", "ERROR"):
+            self.assertEqual(self.organizer("alice", action="enabled", value=True), (500, {"error": "no_se_pudo_guardar"}))
 
     def test_source_dentro_del_proveedor_lleno_que_ya_usa_el_canal(self) -> None:
         self.assertEqual(self.source("alice", XC_USERS["alice"], 15)[:2], (200, {"ok": True, "source": 15}))

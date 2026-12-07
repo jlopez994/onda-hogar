@@ -75,7 +75,8 @@ fallo, el origen que funciona pasa a ser el primero. Solo mueve por lo medido: s
 resolución y fps que mide Dispatcharr, el orden se queda como está. Con `config/organizador.toml` (ver
 [el ejemplo](config/organizador.example.toml)) también junta en un canal el mismo canal de varios proveedores y puede
 crear los que faltan; nunca toca el nombre, el número ni el grupo de tus canales ni borra los que creaste tú.
-`ORGANIZADOR=0` en `.env` lo apaga.
+Con un usuario admin de Dispatcharr, la app lo enseña en Ajustes → «Tu servidor»: cómo fue la última pasada, ordenar
+ahora y apagarlo. `ORGANIZADOR=0` en `.env` lo apaga del todo.
 
 ## English
 
@@ -149,4 +150,5 @@ failure, the source that works moves to the top. It only moves by what has been 
 the resolution and fps Dispatcharr measured, the order stays as it is. With `config/organizador.toml`
 (see [the example](config/organizador.example.toml)) it also merges the same channel from several providers and can
 create the missing ones; it never changes the name, number or group of your channels nor deletes the ones you made.
-`ORGANIZADOR=0` in `.env` turns it off.
+With a Dispatcharr admin user, the app shows it under Settings → "Your server": how the last run went, run it now and
+switch it off. `ORGANIZADOR=0` in `.env` turns it off completely.
