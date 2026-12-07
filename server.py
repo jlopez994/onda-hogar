@@ -31,6 +31,8 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import MappingProxyType
 
+import admin
+import clasificar
 import grabaciones
 import mando
 import organizador
@@ -54,13 +56,16 @@ PATH_RECORDING = "/onda/v1/recording/"
 PATH_REMOTE_TV = "/onda/v1/mando/tele"
 PATH_REMOTE_TVS = "/onda/v1/mando/teles"
 PATH_REMOTE_ORDER = "/onda/v1/mando/orden"
-PATH_ORGANIZER = "/onda/v1/organizador"
+PATH_ADMIN_LOGIN = "/onda/v1/admin/login"
+PATH_ADMIN_ORGANIZER = "/onda/v1/admin/organizador"
+PATH_ADMIN_CONFIG = "/onda/v1/admin/config"
 REMOTE_PATHS = {PATH_REMOTE_TV: "tv", PATH_REMOTE_TVS: "tvs", PATH_REMOTE_ORDER: "order"}
 OWN_PATHS = frozenset((PATH_HEALTH, PATH_RELEASE, PATH_NOW, PATH_REPORT, PATH_SOURCES, PATH_SOURCE, PATH_SOURCE_FAVORITE,
-                       PATH_RECORDINGS, PATH_RECORD, PATH_RECORD_DELETE, PATH_RECORD_STOP, PATH_RECORD_KEEP, PATH_ORGANIZER,
-                       *REMOTE_PATHS))
-# user_level de Dispatcharr desde el que es admin (su permiso IsAdmin).
-ADMIN_LEVEL = 10
+                       PATH_RECORDINGS, PATH_RECORD, PATH_RECORD_DELETE, PATH_RECORD_STOP, PATH_RECORD_KEEP, PATH_ADMIN_LOGIN,
+                       PATH_ADMIN_ORGANIZER, PATH_ADMIN_CONFIG, *REMOTE_PATHS))
+ADMIN_PATHS = frozenset((PATH_ADMIN_LOGIN, PATH_ADMIN_ORGANIZER, PATH_ADMIN_CONFIG))
+# La configuración del organizador con sus excepciones no cabe en MAX_BODY (la de casa son ~3 KB en TOML).
+MAX_CONFIG_BODY = 32768
 # El trozo de Dispatcharr (grabación en curso) o el del HLS rehecho de un .mkv.
 REC_SEGMENT_RE = re.compile(r"seg_\d{1,10}\.ts")
 MAX_RECORDING = 6 * 3600
@@ -142,8 +147,10 @@ class Config:
     organizer_dir: str = "/var/onda/organizador"
     organizer_config: str = "/etc/onda/organizador.toml"
     organizer_hour: int = 4
-    # La app lo consulta al abrir Ajustes y cada pocos segundos mientras ordena.
+    # La app lo consulta al abrir «Servidor» y cada pocos segundos mientras ordena.
     organizer_max: int = 30
+    # PIN de administración de las apps (admin.py); vacío: el guardado o uno generado.
+    admin_pin: str = ""
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -152,6 +159,9 @@ class Config:
         # urllib también abre file:// y otros esquemas: solo http(s) hacia Dispatcharr.
         if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
             raise SystemExit(f"DISPATCHARR_URL tiene que empezar por http:// o https:// (es {url!r})")
+        pin = env.get("ADMIN_PIN", "").strip()
+        if pin and not admin.valid_pin(pin):
+            raise SystemExit(f"ADMIN_PIN tiene que ser de {admin.MIN_DIGITS} a {admin.MAX_DIGITS} cifras")
         return cls(
             dispatcharr_url=url.rstrip("/"),
             version=env.get("ONDA_VERSION") or cls.version,
@@ -185,6 +195,7 @@ class Config:
             organizer_dir=env.get("ORGANIZADOR_DIR", cls.organizer_dir),
             organizer_config=env.get("ORGANIZADOR_CONFIG", cls.organizer_config),
             organizer_hour=_hour(env, "ORGANIZADOR_HORA", cls.organizer_hour),
+            admin_pin=pin,
         )
 
 
@@ -220,11 +231,11 @@ class UpstreamError(Exception):
 
 
 class Rejected(Exception):
-    """Negativa de un endpoint con el usuario ya validado: sale como {"error": error} con ese status."""
+    """Negativa de un endpoint con el usuario ya validado: sale como {"error": error, **extra} con ese status."""
 
-    def __init__(self, status: int, error: str) -> None:
+    def __init__(self, status: int, error: str, **extra: object) -> None:
         super().__init__(error)
-        self.status, self.error = status, error
+        self.status, self.error, self.extra = status, error, extra
 
 
 class RateLimiter:
@@ -631,7 +642,7 @@ def _as_user(
     except (UpstreamError, reglas.Upstream) as e:  # reglas.py tiene el suyo: es el mismo Dispatcharr
         return 502, {"error": "dispatcharr_no_disponible"}, f"upstream_error({e})", username, device
     except Rejected as e:
-        return e.status, {"error": e.error}, e.error, username, device
+        return e.status, {"error": e.error, **e.extra}, e.error, username, device
     return (status[0] if status else 200), payload, result, username, device
 
 
@@ -757,44 +768,113 @@ def source_favorite(
     return status, payload, f"{result} canal={channel or '-'} origen={wanted or '-'} favorito={mark}", user, device
 
 
-def organizer(cfg: Config, limiter: RateLimiter, organizer_limiter: RateLimiter, ip: str, raw: bytes,
-              org: "organizador.Organizer | None", off: str) -> tuple[int, dict, str, str, str]:
-    """Estado del organizador y sus acciones (`run`, `enabled`), solo para admins de Dispatcharr. `off`: por qué no hay."""
+def _body(raw: bytes) -> dict:
     try:
         data = json.loads(raw)
     except ValueError:
-        data = None
-    action = data.get("action") if isinstance(data, dict) else None
+        return {}
+    return data if isinstance(data, dict) else {}
 
-    def act(c: Config, user: str) -> tuple[dict, str]:
-        found = _users(c, {user}).get(user)
-        if found is None:
-            raise UpstreamError("usuario no encontrado")
-        level = found.get("user_level")
-        if type(level) is not int or level < ADMIN_LEVEL:
-            raise Rejected(403, "solo_administradores")
-        if action not in (None, "run", "enabled") or (action == "enabled" and _flag(raw, "value") is None):
+
+def _as_admin(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimiter, ip: str, raw: bytes, secure: bool,
+              adm: "admin.Admin | None", act: Callable[[Config, str, str, dict], tuple], login: bool = False):
+    """Las rutas de administración: solo por https o desde casa, con el usuario y contraseña XC y, salvo al entrar, un
+    permiso de admin/login de ese usuario y aparato. `act(cfg, usuario, aparato, cuerpo)`."""
+    parsed, data = parse_request(raw), _body(raw)
+    if not secure:
+        username, device = (parsed[0], parsed[2]) if parsed else ("-", "-")
+        return 403, {"error": "solo_en_casa"}, "not_secure", username, device
+
+    def wrapped(c: Config, user: str) -> tuple:
+        if adm is None:
+            raise Rejected(503, "sin_carpeta")
+        if not login and not adm.tokens.valid(data.get("token"), user, parsed[2]):
+            raise Rejected(401, "sin_permiso")
+        return act(c, user, parsed[2], data)
+    return _as_user(cfg, limiter, admin_limiter, ip, raw, wrapped)
+
+
+def admin_login(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimiter, ip: str, raw: bytes, secure: bool,
+                adm: "admin.Admin | None") -> tuple[int, dict, str, str, str]:
+    """Con el PIN, un permiso temporal para este aparato; con `new_pin`, además cambia el PIN y anula los demás."""
+    def act(c: Config, user: str, device: str, data: dict) -> tuple[dict, str]:
+        pin, new = data.get("pin"), data.get("new_pin")
+        if not isinstance(pin, str) or not 0 < len(pin) <= admin.MAX_DIGITS:
+            raise Rejected(400, "peticion_invalida")
+        if new is not None and not admin.valid_pin(new):
+            raise Rejected(400, "pin_no_valido")
+        keys = (f"ip:{ip}", f"aparato:{device}", f"usuario:{user}")
+        if wait := adm.lockout.attempt(keys):
+            raise Rejected(429, "bloqueado", retry_after=math.ceil(wait))
+        ok = adm.check(pin)
+        adm.lockout.done(keys, ok)
+        if not ok:
+            raise Rejected(401, "pin_incorrecto")
+        if new is not None:
+            try:
+                adm.change(new)
+            except OSError as e:
+                log.error("admin: no se pudo guardar el PIN nuevo: %s", e)
+                raise Rejected(500, "no_se_pudo_guardar") from None
+        return {"token": adm.tokens.issue(user, device), "expires_in": int(admin.TOKEN_TTL)}, \
+            "ok(pin_cambiado)" if new is not None else "ok"
+    return _as_admin(cfg, limiter, admin_limiter, ip, raw, secure, adm, act, login=True)
+
+
+def admin_organizer(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimiter, ip: str, raw: bytes, secure: bool,
+                    adm: "admin.Admin | None", org: "organizador.Organizer | None", off: str) -> tuple[int, dict, str, str, str]:
+    """Estado del organizador y sus acciones: `run`, `enabled`, `preview` y `regroup` (docs/api.md)."""
+    def act(c: Config, user: str, device: str, data: dict) -> tuple[dict, str]:
+        action = data.get("action")
+        if action not in (None, "run", "enabled", "preview", "regroup") \
+                or (action == "enabled" and type(data.get("value")) is not bool) \
+                or (action == "regroup" and not isinstance(data.get("id"), str)):
             raise Rejected(400, "peticion_invalida")
         if org is None:
             if action is not None:
                 raise Rejected(409, "organizador_apagado")
-            return {"enabled": False, "reason": off, "running": False, "last": None, "next": None, "changes": []}, f"off({off})"
-        if action == "run":
+            return {"enabled": False, "reason": off, "running": False, "task": None, "preview": None, "last": None,
+                    "next": None, "changes": []}, f"off({off})"
+        if action in ("run", "preview", "regroup"):
             try:
-                org.start()
+                org.start(action, data.get("id"))
             except organizador.Busy:
                 raise Rejected(409, "ocupado") from None
             except organizador.TooSoon:
                 raise Rejected(409, "recien_ordenado") from None
+            except organizador.Stale:
+                raise Rejected(409, "vista_previa_caducada") from None
         elif action == "enabled":
             try:
-                org.set_enabled(bool(_flag(raw, "value")))
+                org.set_enabled(data["value"])
             except OSError as e:
                 log.error("organizador: no se pudo guardar el interruptor: %s", e)
                 raise Rejected(500, "no_se_pudo_guardar") from None
         return org.summary(), "ok" if action is None else f"ok({action})"
+    return _as_admin(cfg, limiter, admin_limiter, ip, raw, secure, adm, act)
 
-    return _as_user(cfg, limiter, organizer_limiter, ip, raw, act)
+
+def admin_config(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimiter, ip: str, raw: bytes, secure: bool,
+                 adm: "admin.Admin | None") -> tuple[int, dict, str, str, str]:
+    """Lee o guarda (`config`) la configuración del organizador, con los grupos de los proveedores para elegir."""
+    def act(c: Config, user: str, device: str, data: dict) -> tuple[dict, str]:
+        if "config" in data:
+            try:
+                organizador.write_config(c.organizer_dir, data["config"])
+            except ValueError as e:
+                raise Rejected(400, "config_no_valida", detail=str(e)) from None
+            except OSError as e:
+                log.error("admin: no se pudo guardar la configuración: %s", e)
+                raise Rejected(500, "no_se_pudo_guardar") from None
+        groups = organizador.provider_groups(lambda m, p, b=None: _admin(c, m, p, b))
+        try:
+            conf, origin = organizador.read_config(c.organizer_dir, c.organizer_config)
+            error = None
+        except (OSError, ValueError) as e:  # la que manda no vale: la app la ve vacía y puede guardar otra
+            conf, origin, error = clasificar.config_from({}), "rota", str(e)
+        return {"config": conf, "origin": origin, "error": error, "groups": groups}, \
+            "ok(guardada)" if "config" in data else f"ok({origin})"
+    return _as_admin(cfg, limiter, admin_limiter, ip, raw, secure, adm, act)
 
 
 def release(cfg: Config, limiter: RateLimiter, release_limiter: RateLimiter, ip: str, raw: bytes) -> tuple[int, dict, str, str, str]:
@@ -1388,10 +1468,19 @@ class Handler(BaseHTTPRequestHandler):
         elif path == PATH_RECORD_KEEP and method == "POST":
             srv = self.server
             self._answer("record_keep", lambda ip, raw: record_keep(srv.cfg, srv.limiter, srv.record_limiter, ip, raw, srv.rules))
-        elif path == PATH_ORGANIZER and method == "POST":
+        elif path in ADMIN_PATHS and method == "POST":
             srv = self.server
-            self._answer("organizador", lambda ip, raw: organizer(srv.cfg, srv.limiter, srv.organizer_limiter, ip, raw,
-                                                                  srv.organizer, srv.organizer_off))
+            # Lo pone el proxy de delante (Caddyfile): por https o desde casa, nunca por internet sin cifrar.
+            secure = self.headers.get("X-Forwarded-Proto", "").split(",")[-1].strip().lower() == "https" \
+                or admin.home(self._client_ip())
+            args = (srv.cfg, srv.limiter, srv.organizer_limiter)
+            if path == PATH_ADMIN_LOGIN:
+                self._answer("admin_login", lambda ip, raw: admin_login(*args, ip, raw, secure, srv.admin))
+            elif path == PATH_ADMIN_ORGANIZER:
+                self._answer("admin_organizador", lambda ip, raw: admin_organizer(
+                    *args, ip, raw, secure, srv.admin, srv.organizer, srv.organizer_off))
+            else:
+                self._answer("admin_config", lambda ip, raw: admin_config(*args, ip, raw, secure, srv.admin), MAX_CONFIG_BODY)
         elif path in REMOTE_PATHS and method == "POST":
             srv = self.server
             what = REMOTE_PATHS[path]
@@ -1457,7 +1546,7 @@ class Handler(BaseHTTPRequestHandler):
             log.info("%s ip=%s user=%s device=%s result=%s", name, ip, username, json.dumps(device, ensure_ascii=False), result)
         if status == 401:
             time.sleep(max(0.0, cfg.fail_delay - (time.monotonic() - started)))
-        headers = [("Retry-After", str(int(cfg.rate_window)))] if status == 429 else []
+        headers = [("Retry-After", str(payload.get("retry_after") or int(cfg.rate_window)))] if status == 429 else []
         self._send(status, payload, headers)
 
 
@@ -1537,6 +1626,7 @@ def make_server(cfg: Config, host: str = "0.0.0.0", limiter: RateLimiter | None 
     server.organizer = None  # lo pone main: escribe en disco y habla con Dispatcharr en segundo plano
     server.organizer_off = "apagado_en_servidor"
     server.organizer_limiter = RateLimiter(cfg.organizer_max, cfg.rate_window)
+    server.admin = None  # lo pone main: escribe el PIN en disco
     server.extension = extension or Extension()
     server.extension.setup(server)
     return server
@@ -1559,6 +1649,15 @@ def start_organizer(server: Server) -> None:
     log.info("organizador encendido: noche a las %02d:00 UTC", cfg.organizer_hour)
 
 
+def start_admin(server: Server) -> None:
+    cfg = server.cfg
+    try:
+        os.makedirs(cfg.organizer_dir, exist_ok=True)
+        server.admin = admin.Admin(cfg.organizer_dir, cfg.admin_pin)
+    except OSError as e:  # sin guardar el PIN no hay administración desde la app
+        log.error("admin apagado: su carpeta %s no se puede escribir (%s)", cfg.organizer_dir, e)
+
+
 def main(extension: Extension | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", stream=sys.stdout)
     cfg = Config.from_env()
@@ -1574,6 +1673,7 @@ def main(extension: Extension | None = None) -> None:
     server = make_server(cfg, extension=extension)
     if cfg.api_key:  # sin la clave de admin no hay grabaciones que borrar
         threading.Thread(target=server.rules.loop, daemon=True).start()
+    start_admin(server)
     start_organizer(server)
     server.serve_forever()
 

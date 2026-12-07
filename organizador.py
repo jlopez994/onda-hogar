@@ -19,6 +19,8 @@ import origenes
 
 log = logging.getLogger("onda-home")
 STATE_FILE = "estado.json"
+# La configuración guardada desde la app; manda sobre organizador.toml.
+CONFIG_FILE = "organizador.json"
 # /proxy/ts/status es barato (Redis): cada 15 s se ve un cambio de origen antes de que la app salga y vuelva a entrar.
 POLL = 15.0
 SAVE_EVERY = 300.0
@@ -28,6 +30,8 @@ CHOSEN_TTL = 900.0
 # «Ordenar ahora» como mucho cada 15 min: una pasada pagina todos los canales y streams de Dispatcharr.
 RUN_EVERY = 900.0
 CHANGES_KEPT = 20
+# Reagrupar aplica la vista previa que vio la app, si es de hace menos de esto.
+PREVIEW_TTL = 600.0
 
 
 class Busy(Exception):
@@ -36,6 +40,39 @@ class Busy(Exception):
 
 class TooSoon(Exception):
     """La última pasada empezó hace menos de RUN_EVERY."""
+
+
+class Stale(Exception):
+    """Reagrupar sin una vista previa vigente con ese id."""
+
+
+def read_config(folder: str, toml_path: str) -> tuple[dict, str]:
+    """La configuración que manda y de dónde sale: `app` (la guardada desde la app), `fichero` (organizador.toml) o
+    `ninguna`. ValueError si la que manda no vale."""
+    try:
+        with open(os.path.join(folder, CONFIG_FILE), encoding="utf-8") as f:
+            return clasificar.config_from(json.load(f)), "app"
+    except FileNotFoundError:
+        pass
+    try:
+        with open(toml_path, encoding="utf-8") as f:
+            return clasificar.read_toml(f.read()), "fichero"
+    except FileNotFoundError:
+        return clasificar.config_from({}), "ninguna"
+
+
+def write_config(folder: str, data: object) -> dict:
+    """Valida y guarda la configuración de la app. ValueError si no vale; OSError si no se puede guardar."""
+    conf = clasificar.config_from(data)
+    save_state(os.path.join(folder, CONFIG_FILE), conf)
+    return conf
+
+
+def provider_groups(api: Callable) -> list[str]:
+    """Los grupos de Dispatcharr con streams de algún proveedor: los que la app ofrece para juntar."""
+    groups = listing(api, "/api/channels/groups/")
+    return sorted({g["name"] for g in groups if isinstance(g.get("name"), str) and g["name"].strip() and sum(
+        a.get("stream_count") or 0 for a in g.get("m3u_accounts") or [] if isinstance(a, dict)) > 0}, key=str.casefold)
 
 
 def listing(api: Callable, path: str) -> list:
@@ -104,11 +141,12 @@ def can_run(last: dict | None, now: float) -> bool:
     return last is None or now - last["at"] >= RUN_EVERY
 
 
-def summary(state: dict, now: float, hour: int, running: bool) -> dict:
+def summary(state: dict, now: float, hour: int, task: str | None, preview: dict | None = None) -> dict:
     """Lo que ve la app en «Tu servidor» (docs/api.md, «Organizador»)."""
     last = state["ultima"]
     return {
-        "enabled": state["encendido"], "reason": None, "running": running,
+        "enabled": state["encendido"], "reason": None, "running": task is not None, "task": task,
+        "preview": preview and {**preview, "at": _iso(preview["at"])},
         "last": last and {"at": _iso(last["at"]), "manual": bool(last.get("a_mano")), "failed": bool(last.get("fallo")),
                           **{k: int(last.get(v) or 0) for k, v in (("reordered", "ordenados"), ("icons", "iconos"),
                                                                     ("cleaned", "limpiados"))}},
@@ -134,7 +172,8 @@ class Organizer:
 
     def __init__(self, api: Callable, folder: str, rules_path: str, hour: int, favorites: Callable[[], dict],
                  measured: Callable[[dict], dict] = lambda stats: stats, clock: Callable[[], float] = time.time) -> None:
-        self._api, self._path, self._rules_path, self.hour = api, os.path.join(folder, STATE_FILE), rules_path, hour
+        self._api, self._folder, self._rules_path, self.hour = api, folder, rules_path, hour
+        self._path = os.path.join(folder, STATE_FILE)
         self._favorites, self._measured, self._clock = favorites, measured, clock
         self._lock = threading.Lock()
         self._pass = threading.Lock()
@@ -142,6 +181,8 @@ class Organizer:
         self._chosen: dict[tuple[str, int], float] = {}
         self._runs: dict = {}
         self._waiting: list[tuple[str, int]] = []
+        self._task: str | None = None
+        self.preview: dict | None = None
         self.state = load_state(self._path)
         self.save()
 
@@ -169,38 +210,69 @@ class Organizer:
 
     def summary(self) -> dict:
         with self._lock:
-            return summary(self.state, self._clock(), self.hour, self._pass.locked())
+            return summary(self.state, self._clock(), self.hour, self._task, self.preview)
 
-    def start(self) -> None:
-        """«Ordenar ahora»: la pasada de la noche en otro hilo. Busy o TooSoon si no toca."""
+    def start(self, kind: str = "run", confirm: str | None = None) -> None:
+        """En otro hilo: «ordenar ahora» (`run`), la vista previa de reagrupar (`preview`) o reagrupar lo que enseñó
+        (`regroup`, con su id en `confirm`). Busy, TooSoon o Stale si no toca."""
         if not self._pass.acquire(blocking=False):
             raise Busy
         try:
             with self._lock:
-                if not can_run(self.state["ultima"], self._clock()):
+                now, p = self._clock(), self.preview
+                if kind == "run" and not can_run(self.state["ultima"], now):
                     raise TooSoon
-            threading.Thread(target=self._run, args=(True,), daemon=True).start()
+                if kind == "regroup" and not (p and not p["failed"] and p["id"] == confirm and now - p["at"] < PREVIEW_TTL):
+                    raise Stale
+                self._task = kind
+            target = self._preview if kind == "preview" else lambda: self._run(True, confirm)
+            threading.Thread(target=target, daemon=True).start()
         except BaseException:
+            self._task = None
             self._pass.release()
             raise
 
-    def _run(self, manual: bool) -> None:
+    def _preview(self) -> None:
+        """La vista previa de reagrupar, con `_pass` ya cogido: lo que haría sin escribir nada."""
+        try:
+            try:
+                rules = self._rules()
+                channels, streams, groups, by_id = self._read()
+                with self._lock:
+                    known = self.state["canales"]
+                plan = clasificar.classify(channels, streams, groups, rules, known, regroup=True)
+                p = {**clasificar.preview(plan, channels, by_id), "failed": False}
+            except Exception as e:
+                log.error("organizador: la vista previa ha fallado: %s", e)
+                p = {"id": "", "failed": True}
+            with self._lock:
+                self.preview = {**p, "at": self._clock()}
+        finally:
+            self._task = None
+            self._pass.release()
+
+    def _run(self, manual: bool, regroup: str | None = None) -> None:
         """Una pasada con `_pass` ya cogido; deja su resultado en `ultima`. La de la noche cuenta como hecha aunque falle
-        (no se reintenta en bucle); una a mano que falla no se la quita."""
+        (no se reintenta en bucle); una a mano que falla no se la quita. Reagrupar que ya no casa con su vista previa
+        no hace nada y deja la nueva."""
         at = self._clock()
         try:
             try:
-                counts = self.nightly()
-                last = {"at": at, "a_mano": manual, "ordenados": counts["ordenados"], "iconos": counts["iconos"],
-                        "limpiados": counts["borrados"] + counts["iconos_borrados"]}
+                counts = self.nightly(regroup)
+                last = counts and {"at": at, "a_mano": manual, "ordenados": counts["ordenados"], "iconos": counts["iconos"],
+                                   "limpiados": counts["borrados"] + counts["iconos_borrados"]}
             except Exception as e:
                 log.error("organizador: la pasada ha fallado: %s", e)
                 last = {"at": at, "a_mano": manual, "fallo": True}
             with self._lock:
-                self.state["ultima"] = last
+                if last:
+                    self.state["ultima"] = last
+                    if regroup is not None:
+                        self.preview = None
                 if not manual:
                     self.state["noche"] = datetime.fromtimestamp(at, timezone.utc).date().isoformat()
         finally:
+            self._task = None
             self._pass.release()
         try:
             self.save()
@@ -253,32 +325,44 @@ class Organizer:
 
     def _rules(self) -> clasificar.Rules:
         try:
-            with open(self._rules_path, encoding="utf-8") as f:
-                return clasificar.load_rules(f.read())
-        except FileNotFoundError:
-            return clasificar.Rules()
+            return clasificar.rules_from(read_config(self._folder, self._rules_path)[0])
         except (OSError, ValueError) as e:
-            log.error("organizador: configuración %s no vale (%s): esta noche no junta ni crea canales", self._rules_path, e)
+            log.error("organizador: la configuración no vale (%s): esta noche no junta ni crea canales", e)
             return clasificar.Rules()
 
-    def nightly(self) -> dict:
-        """La pasada de la noche: junta, crea y borra (clasificar.py), ordena (origenes.py) e iconos. Devuelve cuántos."""
-        rules = self._rules()
+    def _read(self) -> tuple[list, list, dict, dict]:
+        """Canales, streams, grupos (id -> nombre) y streams por id de Dispatcharr."""
         channels = self._list("/api/channels/channels/")
         streams = self._list("/api/channels/streams/")
         groups = {g["id"]: g.get("name") or "" for g in self._list("/api/channels/groups/")}
-        favorites = self._favorites()
         by_id = {s["id"]: s for s in streams if type(s.get("id")) is int}
         # Dispatcharr quita del canal un stream que borra: si falta alguno, la lista ha llegado a medias y se vaciarían canales.
         if missing := {x for c in channels for x in c.get("streams") or [] if x not in by_id}:
             raise ValueError(f"la lista de streams no trae {len(missing)} que usan los canales: hoy no se toca nada")
+        return channels, streams, groups, by_id
+
+    def nightly(self, regroup: str | None = None) -> dict | None:
+        """La pasada de la noche: junta, crea y borra (clasificar.py), ordena (origenes.py) e iconos. Devuelve cuántos.
+        Con `regroup` (id de la vista previa) también vuelve lo quitado a mano; si el plan ya no es ese, None."""
+        rules = self._rules()
+        channels, streams, groups, by_id = self._read()
+        with self._lock:
+            known = self.state["canales"]
+        plan = clasificar.classify(channels, streams, groups, rules, known, regroup=regroup is not None)
+        if regroup is not None and (p := clasificar.preview(plan, channels, by_id))["id"] != regroup:
+            with self._lock:
+                self.preview = {**p, "failed": False, "at": self._clock()}
+            log.info("organizador: reagrupar no se aplica: ha cambiado algo desde la vista previa")
+            return None
+        if plan["undone"]:
+            log.info("organizador: reagrupar devuelve %d orígenes quitados a mano", len(plan["undone"]))
+        favorites = self._favorites()
         night = datetime.fromtimestamp(self._clock(), timezone.utc).date().isoformat()
         with self._lock:
             # Lo medido se rebaja una vez al día, aunque haya más pasadas o una falle después.
             self.state["origenes"] = origenes.nightly(self.state["origenes"], set(by_id), self.state["rebaja"] != night)
             self.state["rebaja"] = night
-            origins, known = self.state["origenes"], self.state["canales"]
-        plan = clasificar.classify(channels, streams, groups, rules, known)
+            origins = self.state["origenes"]
         if plan["ambiguous"]:
             log.warning("organizador: %d claves son de más de un canal y sus orígenes nuevos no van a ninguno: %s",
                         len(plan["ambiguous"]), ", ".join(plan["ambiguous"][:10]))
@@ -419,6 +503,7 @@ class Organizer:
                     log.warning("organizador: muestra fallida: %s", e)
                 failing = True
             if self.state["encendido"] and self.due() and self._pass.acquire(blocking=False):
+                self._task = "night"
                 self._run(False)
             if self._clock() - saved > SAVE_EVERY:
                 try:

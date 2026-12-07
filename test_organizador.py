@@ -254,7 +254,11 @@ class Muestras(Base):
 
 
 # El mismo ejemplo está en los tests de las apps (Android, LG y Apple): si cambia, cambia en todas.
-VECTOR = {"enabled": True, "reason": None, "running": False,
+# Ejemplo común: los tests de las apps leen este mismo JSON (docs/api.md).
+VECTOR = {"enabled": True, "reason": None, "running": False, "task": None,
+          "preview": {"id": "9f1c2b7a40d3e815", "sources": 5, "channels": 2, "failed": False, "at": "2026-12-07T21:30:00Z",
+                      "create": [{"name": "Canal Dos", "number": 1001, "sources": 2}], "delete": ["Canal Viejo"],
+                      "manual": [{"channel": "Canal Uno", "source": "YY: UNO"}]},
           "last": {"at": "2026-12-07T04:00:05Z", "manual": False, "failed": False, "reordered": 12, "icons": 3, "cleaned": 1},
           "next": "2026-12-08T04:00:00Z",
           "changes": [{"at": "2026-12-07T21:14:30Z", "channel": "Canal Uno", "source": "XX: UNO HD"}]}
@@ -271,9 +275,10 @@ class Mando(Base):
         state = org.load_state("/no/existe")
         state.update(noche="2026-12-07", ultima={"at": ts(2026, 12, 7, 4, 0, 5), "ordenados": 12, "iconos": 3, "limpiados": 1},
                      cambios=[{"at": ts(2026, 12, 7, 21, 14, 30), "canal": "Canal Uno", "origen": "XX: UNO HD"}])
-        self.assertEqual(org.summary(state, ts(2026, 12, 7, 22), 4, False), VECTOR)
+        preview = {**VECTOR["preview"], "at": ts(2026, 12, 7, 21, 30)}
+        self.assertEqual(org.summary(state, ts(2026, 12, 7, 22), 4, None, preview), VECTOR)
         state["encendido"] = False
-        self.assertIsNone(org.summary(state, ts(2026, 12, 7, 22), 4, False)["next"])
+        self.assertIsNone(org.summary(state, ts(2026, 12, 7, 22), 4, None)["next"])
 
     def test_proxima_noche_como_due(self):
         today, tomorrow = ts(2026, 12, 7, 4), ts(2026, 12, 8, 4)
@@ -307,9 +312,10 @@ class Mando(Base):
             o.start()
         t[0] += org.RUN_EVERY
         o._pass.acquire()  # una pasada en marcha
+        o._task = "night"
         with self.assertRaises(org.Busy):
             o.start()
-        self.assertTrue(o.summary()["running"])
+        self.assertEqual((o.summary()["running"], o.summary()["task"]), (True, "night"))
 
     def test_pasada_fallida_se_apunta(self):
         api = FakeApi([ch(1, "Uno", [77])], [s(1, "UNO")])  # el 77 no viene en la lista: no se toca nada
@@ -391,6 +397,95 @@ class Mando(Base):
         api.status["channels"][0]["stream_id"] = 2
         o.sample()
         self.assertEqual(o.summary()["changes"], VECTOR["changes"])
+
+
+def wait(o):
+    for _ in range(200):
+        if not o._pass.locked():
+            return
+        time.sleep(0.01)
+    raise AssertionError("la pasada no acaba")
+
+
+class Reagrupar(Base):
+    def setUp(self):
+        # Al canal 1 le quitaron a mano el 2; el 3 es su favorito.
+        self.api = FakeApi([ch(1, "Uno", [3, 1])], [s(1, "XX: UNO"), s(2, "XX: UNO", account=2), s(3, "XX: UNO", account=3)])
+        self.t = [ts(2026, 12, 7, 12)]
+        self.o = self.make(self.api, 'grupos = "^XX"\n', favorites={1: 3}, clock=lambda: self.t[0])
+        self.o.state["canales"]["1"] = {"uuid": "uuid-1", "propio": False, "vistos": [3, 1, 2], "quitados": []}
+
+    def preview(self):
+        self.o.start("preview")
+        wait(self.o)
+        return self.o.summary()["preview"]
+
+    def test_vista_previa_sin_escribir_y_reagrupar_lo_aplica_sin_tocar_el_favorito(self):
+        p = self.preview()
+        self.assertEqual((p["sources"], p["channels"], p["manual"], p["failed"]),
+                         (1, 1, [{"channel": "Uno", "source": "XX: UNO"}], False))
+        self.assertEqual(self.api.writes, [])
+        with self.assertLogs("onda-home", "INFO"):
+            self.o.start("regroup", p["id"])
+            wait(self.o)
+        self.assertEqual(self.api.channels[1]["streams"][0], 3)  # la estrella sigue primera
+        self.assertEqual(sorted(self.api.channels[1]["streams"]), [1, 2, 3])
+        self.assertFalse([w for w in self.api.writes if "settings" in w[1]])  # onda_favoritos no se toca
+        self.assertIsNone(self.o.preview)
+        self.assertTrue(self.o.summary()["last"]["manual"])
+        self.o.nightly()  # y de noche ya no cuenta como quitado
+        self.assertEqual(sorted(self.api.channels[1]["streams"]), [1, 2, 3])
+
+    def test_sin_vista_previa_vigente_no_reagrupa(self):
+        with self.assertRaises(org.Stale):
+            self.o.start("regroup", "x")
+        p = self.preview()
+        for bad, dt in (("otro", 0), (p["id"], org.PREVIEW_TTL)):
+            self.t[0] += dt
+            with self.subTest(bad=bad), self.assertRaises(org.Stale):
+                self.o.start("regroup", bad)
+        self.assertFalse(self.o._pass.locked())
+        self.assertIsNone(self.o.summary()["task"])
+
+    def test_si_algo_cambia_no_aplica_y_deja_la_vista_previa_nueva(self):
+        p = self.preview()
+        self.api.streams.append(s(4, "XX: UNO", account=4))
+        with self.assertLogs("onda-home", "INFO"):
+            self.o.start("regroup", p["id"])
+            wait(self.o)
+        self.assertEqual(self.api.channels[1]["streams"], [3, 1])
+        self.assertEqual(self.o.summary()["preview"]["sources"], 2)
+        self.assertNotEqual(self.o.summary()["preview"]["id"], p["id"])
+        self.assertIsNone(self.o.summary()["last"])
+
+    def test_vista_previa_fallida(self):
+        self.api.channels[1]["streams"] = [77]  # lista a medias
+        with self.assertLogs("onda-home", "ERROR"):
+            p = self.preview()
+        self.assertTrue(p["failed"])
+        with self.assertRaises(org.Stale):
+            self.o.start("regroup", p["id"])
+
+
+class Configuracion(Base):
+    def test_la_de_la_app_manda_sobre_el_fichero(self):
+        o = self.make(FakeApi([], []), 'grupos = "^XX"\n')
+        conf, origin = org.read_config(self.dir, self._rules_file())
+        self.assertEqual((conf["grupos"], origin), ("^XX", "fichero"))
+        saved = org.write_config(self.dir, {"grupos_lista": ["XX| NACIONALES"]})
+        self.assertEqual(org.read_config(self.dir, self._rules_file()), (saved, "app"))
+        self.assertEqual(o._rules().group_names, frozenset({"xx| nacionales"}))
+        self.assertEqual(org.read_config(self.dir, "/no/existe")[1], "app")
+        self.assertEqual(org.read_config(tempfile.mkdtemp(), "/no/existe"), (org.clasificar.config_from({}), "ninguna"))
+        with self.assertRaises(ValueError):
+            org.write_config(self.dir, {"crear": "si"})
+        self.assertEqual(org.read_config(self.dir, self._rules_file()), (saved, "app"))  # la mala no se guarda
+
+    def test_grupos_con_streams_de_proveedor(self):
+        api = FakeApi([], [])
+        api.groups = [{"id": 1, "name": "b", "m3u_accounts": [{"stream_count": 3}]}, {"id": 2, "name": "Vacío", "m3u_accounts": [{"stream_count": 0}]},
+                      {"id": 3, "name": "Mío"}, {"id": 4, "name": "A", "m3u_accounts": [{"stream_count": 1}, {"stream_count": 0}]}]
+        self.assertEqual(org.provider_groups(api), ["A", "b"])
 
 
 if __name__ == "__main__":

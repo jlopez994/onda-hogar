@@ -13,6 +13,8 @@ del proveedor que diga el fichero de configuración (`grupos`): sin él no junta
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import tomllib
 import unicodedata
@@ -69,25 +71,39 @@ class Rules:
     fixed: tuple[Fixed, ...] = ()
     # Rangos de números que el organizador no toca (los que lleva otra herramienta).
     ignore: tuple[tuple[int, int], ...] = ()
+    # Grupos por su nombre exacto, sin distinguir mayúsculas: lo que se elige en la app sin escribir una regex.
+    group_names: frozenset[str] = frozenset()
+
+    def in_scope(self, group: str) -> bool:
+        return bool((group.casefold() in self.group_names or self.groups and self.groups.search(group))
+                    and not (self.exclude and self.exclude.search(group)))
 
     def ignored(self, ch: dict) -> bool:
         n = number(ch)
         return n is not None and any(lo <= n <= hi for lo, hi in self.ignore)
 
 
-def _str(d: dict, k: str, where: str) -> str | None:
+MAX_TEXT = 200
+MAX_REGEX = 500
+MAX_ITEMS = 500
+CANAL_KEYS = ("nombre", "coincide", "numero", "grupo", "epg", "icono")
+KEYS = ("grupos_lista", "grupos", "excluir", "crear", "primer_numero", "ignorar", "canal")
+
+
+def _text(d: dict, k: str, where: str, limit: int = MAX_TEXT) -> str | None:
     v = d.get(k)
-    if v is not None and not (isinstance(v, str) and v.strip()):
-        raise ValueError(f"{where}: `{k}` tiene que ser un texto")
+    if v is not None and not (isinstance(v, str) and v.strip() and len(v) <= limit):
+        raise ValueError(f"{where}: `{k}` tiene que ser un texto de hasta {limit} caracteres")
     return v
 
 
-def _regex(d: dict, k: str, where: str, anchored: bool = False) -> re.Pattern | None:
-    v = _str(d, k, where)
+def _regex(d: dict, k: str, where: str) -> str | None:
+    v = _text(d, k, where, MAX_REGEX)
     try:
-        return None if v is None else re.compile(rf"(?:{v})\Z" if anchored else v, re.I)
+        v is None or re.compile(v)
     except re.error as e:
         raise ValueError(f"{where}: `{k}` no es una expresión regular válida ({e})") from None
+    return v
 
 
 def _int(d: dict, k: str, where: str) -> int | None:
@@ -97,32 +113,74 @@ def _int(d: dict, k: str, where: str) -> int | None:
     return v
 
 
-def load_rules(text: str) -> Rules:
-    """La configuración (TOML). ValueError con lo que esté mal."""
-    try:
-        data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as e:
-        raise ValueError(f"no es TOML válido ({e})") from None
-    fixed, names = [], set()
-    for i, c in enumerate(data.get("canal") or []):
-        where = f"[[canal]] {i + 1}"
-        if not isinstance(c, dict) or not _str(c, "nombre", where):
-            raise ValueError(f"{where}: falta `nombre`")
-        if c["nombre"] in names:
-            raise ValueError(f"{where}: `{c['nombre']}` está repetido")
-        names.add(c["nombre"])
-        fixed.append(Fixed(c["nombre"], _regex(c, "coincide", where, anchored=True), _int(c, "numero", where),
-                           _str(c, "grupo", where), _str(c, "epg", where), _str(c, "icono", where)))
+def _list(d: dict, k: str) -> list:
+    v = d.get(k)
+    if v is None:
+        return []
+    if not isinstance(v, list) or len(v) > MAX_ITEMS:
+        raise ValueError(f"`{k}` tiene que ser una lista de hasta {MAX_ITEMS}")
+    return v
+
+
+def config_from(data: object) -> dict:
+    """La configuración del organizador validada y completa, con las claves del TOML (docs/api.md). ValueError con lo
+    que esté mal, también una clave que no existe: una errata no puede pasar por configuración vacía."""
+    if not isinstance(data, dict):
+        raise ValueError("la configuración tiene que ser un objeto")
+    if extra := sorted(set(data) - set(KEYS)):
+        raise ValueError(f"clave desconocida: `{extra[0]}`")
     if type(data.get("crear", False)) is not bool:
         raise ValueError("`crear` tiene que ser true o false")
-    ignore = []
-    for r in data.get("ignorar") or []:
+    groups = _list(data, "grupos_lista")
+    if not all(isinstance(g, str) and g.strip() and len(g) <= MAX_TEXT for g in groups):
+        raise ValueError("grupos_lista: cada grupo tiene que ser un texto")
+    for r in _list(data, "ignorar"):
         m = re.fullmatch(r"\s*(\d{1,5})\s*(?:-\s*(\d{1,5})\s*)?", r) if isinstance(r, str) else None
         if not m or int(m[2] or m[1]) < int(m[1]):
             raise ValueError(f"ignorar: {r!r} no es un número ni un rango como \"1100-1199\"")
-        ignore.append((int(m[1]), int(m[2] or m[1])))
-    return Rules(_regex(data, "grupos", "grupos"), _regex(data, "excluir", "excluir"), data.get("crear", False),
-                 _int(data, "primer_numero", "primer_numero"), tuple(fixed), tuple(ignore))
+    canal, names = [], set()
+    for i, c in enumerate(_list(data, "canal")):
+        where = f"[[canal]] {i + 1}"
+        if not isinstance(c, dict) or not _text(c, "nombre", where):
+            raise ValueError(f"{where}: falta `nombre`")
+        if extra := sorted(set(c) - set(CANAL_KEYS)):
+            raise ValueError(f"{where}: clave desconocida `{extra[0]}`")
+        if c["nombre"] in names:
+            raise ValueError(f"{where}: `{c['nombre']}` está repetido")
+        names.add(c["nombre"])
+        # Dispatcharr se baja el icono: nada de file:// ni otros esquemas.
+        if (icon := _text(c, "icono", where, 2000)) and not re.match(r"https?://", icon, re.I):
+            raise ValueError(f"{where}: `icono` tiene que ser una dirección http o https")
+        canal.append({"nombre": c["nombre"], "coincide": _regex(c, "coincide", where), "numero": _int(c, "numero", where),
+                      "grupo": _text(c, "grupo", where), "epg": _text(c, "epg", where), "icono": icon})
+    return {"grupos_lista": groups, "grupos": _regex(data, "grupos", "grupos"), "excluir": _regex(data, "excluir", "excluir"),
+            "crear": data.get("crear", False), "primer_numero": _int(data, "primer_numero", "primer_numero"),
+            "ignorar": [" ".join(r.split()) for r in _list(data, "ignorar")], "canal": canal}
+
+
+def rules_from(conf: dict) -> Rules:
+    """Las reglas de una configuración ya validada por config_from."""
+    def rx(v: str | None, anchored: bool = False) -> re.Pattern | None:
+        return None if v is None else re.compile(rf"(?:{v})\Z" if anchored else v, re.I)
+    ignore = []
+    for r in conf["ignorar"]:
+        lo, _, hi = r.replace(" ", "").partition("-")
+        ignore.append((int(lo), int(hi or lo)))
+    return Rules(rx(conf["grupos"]), rx(conf["excluir"]), conf["crear"], conf["primer_numero"],
+                 tuple(Fixed(c["nombre"], rx(c["coincide"], True), c["numero"], c["grupo"], c["epg"], c["icono"])
+                       for c in conf["canal"]), tuple(ignore), frozenset(g.casefold() for g in conf["grupos_lista"]))
+
+
+def read_toml(text: str) -> dict:
+    try:
+        return config_from(tomllib.loads(text))
+    except tomllib.TOMLDecodeError as e:
+        raise ValueError(f"no es TOML válido ({e})") from None
+
+
+def load_rules(text: str) -> Rules:
+    """La configuración (TOML). ValueError con lo que esté mal."""
+    return rules_from(read_toml(text))
 
 
 def number(ch: dict) -> int | None:
@@ -143,20 +201,19 @@ def owned(ch: dict, state: dict) -> bool:
     return bool(entry and entry.get("propio") and entry.get("uuid") == ch.get("uuid"))
 
 
-def classify(channels: list[dict], streams: list[dict], group_names: dict, rules: Rules, state: dict) -> dict:
+def classify(channels: list[dict], streams: list[dict], group_names: dict, rules: Rules, state: dict,
+             regroup: bool = False) -> dict:
     """Qué hay que juntar, crear y borrar. `state`: {id de canal: {uuid, propio, vistos, quitados}} de la noche anterior.
 
     Devuelve {"members": {id: orígenes nuevos}, "create": [canal nuevo], "delete": [id], "state": estado nuevo de los
-    canales que siguen, "ambiguous": [claves de más de un canal]}. Sin `grupos` solo borra los propios vacíos."""
+    canales que siguen, "ambiguous": [claves de más de un canal], "undone": [(id, origen quitado a mano que vuelve)]}.
+    Sin grupos solo borra los propios vacíos. Con `regroup` (reagrupar, confirmado en la app) lo quitado a mano vuelve."""
     by_id = {s["id"]: s for s in streams}
 
-    def in_scope(s: dict) -> bool:
-        name = group_names.get(s.get("channel_group"), "")
-        return bool(rules.groups and rules.groups.search(name) and not (rules.exclude and rules.exclude.search(name)))
-    scope = {s["id"] for s in streams if not s.get("is_custom") and in_scope(s)}
+    scope = {s["id"] for s in streams if not s.get("is_custom") and rules.in_scope(group_names.get(s.get("channel_group"), ""))}
     fixed_by_name = {f.name: f for f in rules.fixed}
     taken = {sid for ch in channels for sid in ch.get("streams") or []}
-    out = {"members": {}, "create": [], "delete": [], "state": {}, "ambiguous": []}
+    out = {"members": {}, "create": [], "delete": [], "state": {}, "ambiguous": [], "undone": []}
 
     completed, keys_of = [], {}
     for ch in channels:
@@ -191,7 +248,7 @@ def classify(channels: list[dict], streams: list[dict], group_names: dict, rules
     # Los que se completan mandan sobre otro del mismo nombre; los que se borran esta noche no cuentan.
     existing_by_name = {ch.get("name"): ch for ch in channels if ch["id"] not in done and ch["id"] not in out["delete"]} | {
         ch.get("name"): ch for ch, *_ in completed}
-    blocked = {ch["id"]: set(removed) for ch, _, removed, _ in completed}
+    blocked = {ch["id"]: set() if regroup else set(removed) for ch, _, removed, _ in completed}
 
     added: dict[int, list[int]] = {}
     new: dict[str, list[dict]] = {}
@@ -219,7 +276,9 @@ def classify(channels: list[dict], streams: list[dict], group_names: dict, rules
         members = sids + added.get(ch["id"], [])
         if members != sids:
             out["members"][ch["id"]] = members
-        out["state"][str(ch["id"])] = {"uuid": ch.get("uuid"), "propio": mine, "vistos": members, "quitados": removed}
+        out["undone"] += [(ch["id"], x) for x in added.get(ch["id"], []) if x in removed]
+        out["state"][str(ch["id"])] = {"uuid": ch.get("uuid"), "propio": mine, "vistos": members,
+                                       "quitados": [] if regroup else removed}
 
     used = {n for ch in channels if (n := number(ch)) is not None}
     nxt = rules.first_number or max(used, default=0) + 1
@@ -282,3 +341,22 @@ def find_epg(tvg_id: str | None, index: tuple[dict, dict]) -> dict | None:
     if not tvg_id:
         return None
     return index[0].get(tvg_id) or index[1].get(tvg_id.lower())
+
+
+def preview(plan: dict, channels: list[dict], streams_by_id: dict) -> dict:
+    """Lo que la app enseña antes de reagrupar (docs/api.md): orígenes que se juntan y en cuántos canales, canales que se
+    crean y se borran, y lo quitado a mano que vuelve. `id` cambia si cambia cualquier cosa del plan."""
+    names = {c["id"]: c.get("name") or "" for c in channels}
+    current = {c["id"]: c.get("streams") or [] for c in channels}
+    added = {cid: [x for x in m if x not in current.get(cid, [])] for cid, m in plan["members"].items()}
+    joined = sum(map(len, added.values())) + sum(len(n["streams"]) for n in plan["create"])
+    key = json.dumps([sorted(plan["members"].items()), plan["create"], sorted(plan["delete"])], sort_keys=True)
+    return {
+        "id": hashlib.sha256(key.encode()).hexdigest()[:16],
+        "sources": joined,
+        "channels": sum(1 for a in added.values() if a) + len(plan["create"]),
+        "create": [{"name": n["name"], "number": n["number"], "sources": len(n["streams"])} for n in plan["create"]],
+        "delete": [names.get(cid, str(cid)) for cid in plan["delete"]],
+        "manual": [{"channel": names.get(cid, str(cid)), "source": (streams_by_id.get(sid) or {}).get("name") or str(sid)}
+                   for cid, sid in plan["undone"]],
+    }
