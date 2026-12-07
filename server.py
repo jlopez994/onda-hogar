@@ -340,15 +340,12 @@ def _admin(cfg: Config, method: str, path: str, body: dict | None = None):
         raise UpstreamError(type(e).__name__) from None
 
 
-# Consultas a Dispatcharr que no dependen entre sí, a la vez. Solo se usa desde los hilos de las peticiones: una tarea del
-# pool que volviera a usarlo podría quedarse esperando sitio.
-_pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="dispatcharr")
-
-
 def _parallel(*calls: Callable[[], object]) -> list:
-    """Resultados de `calls` en su orden; si alguna falla, su excepción."""
-    futures = [_pool.submit(c) for c in calls]
-    return [f.result() for f in futures]
+    """Resultados de `calls`, consultas a Dispatcharr que no dependen entre sí, a la vez y en su orden; si alguna falla,
+    su excepción. Hilos propios de cada llamada: un pool compartido haría esperar a unas peticiones por otras."""
+    with ThreadPoolExecutor(len(calls), thread_name_prefix="dispatcharr") as ex:
+        futures = [ex.submit(c) for c in calls]
+        return [f.result() for f in futures]
 
 
 def _users(cfg: Config, usernames: set[str]) -> dict[str, dict]:
@@ -678,13 +675,14 @@ def sources(
     def act(c: Config, user: str) -> tuple[dict, str]:
         if channel is None:
             raise Rejected(400, "peticion_invalida")
-        favorites = _pool.submit(_favorites, c)  # a la vez que se comprueba que lo ve
-        uuid = _watched_uuid(c, user, channel, sorted(tv_users()))
-        try:
-            favorite = favorites.result()[1].get(channel)
-        except UpstreamError as e:  # sin la marca, la lista sigue valiendo para cambiar de origen
-            log.warning("sources: favoritos ilegibles (%s)", e)
-            favorite = None
+        def favorites() -> dict[int, int]:
+            try:
+                return _favorites(c)[1]
+            except UpstreamError as e:  # sin la marca, la lista sigue valiendo para cambiar de origen
+                log.warning("sources: favoritos ilegibles (%s)", e)
+                return {}
+        uuid, favs = _parallel(lambda: _watched_uuid(c, user, channel, sorted(tv_users())), favorites)
+        favorite = favs.get(channel)
         found = channel_sources(c, uuid, channel, favorite, measured)
         return {"channel": channel, "sources": found}, f"ok({len(found)})"
     status, payload, result, user, device = _as_user(cfg, limiter, sources_limiter, ip, raw, act)
