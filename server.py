@@ -692,6 +692,7 @@ def sources(
 def source(
     cfg: Config, limiter: RateLimiter, source_limiter: RateLimiter, ip: str, raw: bytes, tv_users: Callable[[], set[str]] = set,
     chosen: Callable[[str, int], None] = lambda uuid, sid: None, switched: Callable[[int], object] = lambda channel: None,
+    promote: Callable[[str, int], None] = lambda uuid, sid: None,
 ) -> tuple[int, dict, str, str, str]:
     """Cambia en caliente el origen del canal, para todos los que lo ven. `chosen`: Organizer.chosen; `switched`:
     Sessions.source_changed, para que el diferido de ese canal no siga con el códec del origen anterior."""
@@ -721,6 +722,7 @@ def source(
                 raise Rejected(409, "ocupado") from None
             switched(channel)  # sin respuesta pudo cambiarse igual; relanzar el diferido sin cambio solo cuesta unos segundos
             raise
+        promote(uuid, wanted)
         switched(channel)
         return {"ok": True, "source": wanted}, "ok"
     status, payload, result, user, device = _as_user(cfg, limiter, source_limiter, ip, raw, act)
@@ -1471,7 +1473,8 @@ class Handler(BaseHTTPRequestHandler):
             srv = self.server
             chosen = srv.organizer.chosen if srv.organizer else (lambda uuid, sid: None)
             self._answer("source", lambda ip, raw: source(srv.cfg, srv.limiter, srv.source_limiter, ip, raw, srv.remote.users, chosen,
-                                                                    srv.sessions.source_changed))
+                                                                    srv.sessions.source_changed,
+                                                                    srv.organizer.promote if srv.organizer else (lambda uuid, sid: None)))
         elif path == PATH_SOURCE_FAVORITE and method == "POST":
             srv = self.server
             self._answer("source_favorite", lambda ip, raw: source_favorite(srv.cfg, srv.limiter, srv.source_limiter, ip, raw, srv.remote.users))

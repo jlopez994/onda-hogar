@@ -571,6 +571,12 @@ class OndaTest(unittest.TestCase):
         self.assertEqual(self.source("bob", XC_USERS["bob"], 10)[0], 200)
         self.assertEqual(picked, [("canal-a", 10)])
 
+    def test_source_deja_primero_el_origen_elegido(self) -> None:
+        picked = []
+        self.app.organizer = mock.Mock(chosen=lambda uuid, sid: None, promote=lambda uuid, sid: picked.append((uuid, sid)))
+        self.assertEqual(self.source("bob", XC_USERS["bob"], 10)[0], 200)
+        self.assertEqual(picked, [("canal-a", 10)])
+
     def test_source_avisa_al_diferido_del_canal(self) -> None:
         with mock.patch.object(self.app.sessions, "source_changed") as changed:
             self.assertEqual(self.source("bob", XC_USERS["bob"], 10)[0], 200)

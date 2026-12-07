@@ -203,6 +203,18 @@ class Noche(Base):
 
 
 class Muestras(Base):
+    def test_el_elegido_a_mano_pasa_ya_a_primero_y_apagado_no_toca_nada(self):
+        api = FakeApi([ch(1, "Uno", [1, 2, 9])], [s(1, "UNO"), s(2, "UNO", account=2), s(9, "Carta", is_custom=True)])
+        o = self.make(api)
+        with self.assertLogs("onda-home", "INFO"):
+            o.promote("uuid-1", 2)
+        self.assertEqual(api.channels[1]["streams"], [2, 1, 9])
+        o.promote("uuid-1", 9)  # la carta no
+        self.assertEqual(api.channels[1]["streams"], [2, 1, 9])
+        o.state["encendido"] = False
+        o.promote("uuid-1", 1)
+        self.assertEqual(api.channels[1]["streams"], [2, 1, 9])
+
     def test_tras_un_cambio_por_fallo_el_nuevo_va_primero(self):
         api = FakeApi([ch(1, "Uno", [1, 2, 9])], [s(1, "UNO"), s(2, "UNO", account=2), s(9, "Carta", is_custom=True)])
         t = [1000.0]
