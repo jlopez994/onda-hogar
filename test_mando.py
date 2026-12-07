@@ -111,10 +111,6 @@ class Wait(unittest.TestCase):
         self.assertEqual(sorted(map(len, got + [second])), [0, 1])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class Estadisticas(unittest.TestCase):
     def test_se_guardan_redondeadas_y_lo_que_aun_no_se_sabe_va_a_none(self):
         self.assertEqual(m.clean_state(STATE)["stats"], STATS)
@@ -123,12 +119,18 @@ class Estadisticas(unittest.TestCase):
                                                "buffer_s": None, "kbps": None, "video": None, "audio": None})
         self.assertEqual(m.clean_stats({**STATS, "fps": 24.976})["fps"], 25.0)
 
-    def test_sin_stats_o_con_cifras_raras_no_vale(self):
-        for bad in ({k: v for k, v in STATE.items() if k != "stats"}, {**STATE, "stats": None}):
+    def test_sin_stats_o_sin_via_no_vale(self):
+        for bad in ({k: v for k, v in STATE.items() if k != "stats"}, {**STATE, "stats": None}, {**STATE, "stats": {**STATS, "via": "vhs"}}):
             with self.assertRaises(m.Invalid):
                 m.clean_state(bad)
-        for k, v in (("via", "vhs"), ("resolution", "1080p"), ("fps", -1), ("fps", True), ("dropped", 1.5),
+
+    def test_una_cifra_rara_va_a_none_y_no_tumba_el_aviso(self):
+        for k, v in (("resolution", "1080p"), ("fps", -1), ("fps", True), ("dropped", 1.5), ("dropped", -2),
                      ("buffer_s", 99999), ("kbps", "6000")):
-            with self.subTest(k=k), self.assertRaises(m.Invalid):
-                m.clean_stats({**STATS, k: v})
+            with self.subTest(k=k):
+                self.assertIsNone(m.clean_stats({**STATS, k: v})[k])
+
+
+if __name__ == "__main__":
+    unittest.main()
 

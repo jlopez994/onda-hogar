@@ -830,6 +830,8 @@ class OndaTest(unittest.TestCase):
         self.assertEqual(self.call("POST", s.PATH_REMOTE_TV, tele)[:2], (200, {"orders": []}))
         status, body, _ = self.call("POST", s.PATH_REMOTE_TVS, {**cred, "device": "pixel"})
         self.assertEqual((status, [(t["device"], t["state"]["channel"]) for t in body["teles"]]), (200, [("lg-salon", 7)]))
+        self.assertEqual(body["teles"][0]["state"]["stats"], {"via": "diferido", "resolution": "1920x1080", "fps": 50.0, "dropped": None,
+                                                             "buffer_s": 4.0, "kbps": None, "video": None, "audio": None})
         got = []
         waiting = threading.Thread(target=lambda: got.append(self.call("POST", s.PATH_REMOTE_TV, {**tele, "wait": True})[:2]))
         waiting.start()

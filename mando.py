@@ -48,29 +48,27 @@ RESOLUTION_RE = re.compile(r"[1-9][0-9]{1,4}x[1-9][0-9]{1,4}")
 
 
 def _num(v: object, hi: float) -> float | None:
-    """Cifra que la tele aún no sabe (None) o un número entre 0 y `hi`."""
-    if v is None:
-        return None
+    """Un número entre 0 y `hi`; lo demás (lo que aún no sabe, o una lectura rara del reproductor), None: es solo para
+    enseñarlo y no puede dejar a la tele fuera del mando."""
     if type(v) not in (int, float) or not 0 <= v <= hi:  # type(): fuera los bool
-        raise Invalid("cifra")
+        return None
     return round(float(v), 1)
 
 
 def clean_stats(raw: object) -> dict:
-    """Lo que el reproductor de la tele mide, como en su pantalla Señal. Una cifra que aún no tiene va a None."""
+    """Lo que el reproductor de la tele mide, como en su pantalla Señal. `via` es obligatorio; una cifra que aún no tiene
+    o que no vale, None. Los textos van saneados y recortados como los del estado."""
     if not isinstance(raw, dict):
         raise Invalid("stats")
     if raw.get("via") not in VIAS:
         raise Invalid("via")
     res = raw.get("resolution")
-    if res is not None and not (isinstance(res, str) and RESOLUTION_RE.fullmatch(res)):
-        raise Invalid("resolution")
     dropped = raw.get("dropped")
     return {
         "via": raw["via"],
-        "resolution": res,
+        "resolution": res if isinstance(res, str) and RESOLUTION_RE.fullmatch(res) else None,
         "fps": _num(raw.get("fps"), 240),
-        "dropped": None if dropped is None else _int(dropped, 0, 10**9),
+        "dropped": dropped if type(dropped) is int and 0 <= dropped <= 10**9 else None,
         "buffer_s": _num(raw.get("buffer_s"), 7200),
         "kbps": _num(raw.get("kbps"), 1_000_000),
         "video": _text(raw.get("video"), 40),

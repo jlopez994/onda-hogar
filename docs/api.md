@@ -101,10 +101,10 @@ El móvil maneja una tele con Onda abierta, sea cual sea el usuario de cada uno.
 - `POST /onda/v1/mando/tele` `{username,password,device,name?,kind,state,wait?}` → `200 {"orders":[…]}`. La tele cuenta
   lo que tiene puesto y se lleva las órdenes pendientes; con `wait: true` espera hasta 10 s a que llegue alguna.
   `kind`: `lg`, `androidtv` o `appletv` (la Apple TV ignora `volume`). `state`: `{channel, name, title, paused, behind_s, direct,
-  stats}`. `stats` es obligatorio: lo que mide su reproductor, como en su pantalla Señal, `{via, resolution, fps, dropped,
+  stats}`. `stats` es obligatorio (con `via`): lo que mide su reproductor, como en su pantalla Señal, `{via, resolution, fps, dropped,
   buffer_s, kbps, video, audio}`. `via`: `ts`, `diferido` o `grabacion`; `resolution` como `1920x1080`; `dropped`, imágenes
   perdidas; `buffer_s`, segundos recibidos por delante; `kbps`, lo que baja; `video`/`audio`, los códecs. Una cifra que la
-  tele aún no sabe va a `null`. Sin `stats`, o con una cifra fuera de rango, `400 peticion_invalida`.
+  tele aún no sabe, o que no vale, va a `null`. Sin `stats` o sin `via`, `400 peticion_invalida`.
 - `POST /onda/v1/mando/teles` `{username,password,device}` → `200 {"teles":[{device,name,kind,state,seen_s}]}`: las
   teles que han llamado en los últimos 30 s.
 - `POST /onda/v1/mando/orden` `+ {tele, action, …}` → `200 {"ok":true}` o `404 tele_no_conectada`. `action`: `tune` y
