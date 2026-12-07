@@ -126,7 +126,7 @@ class Estadisticas(unittest.TestCase):
 
     def test_una_cifra_rara_va_a_none_y_no_tumba_el_aviso(self):
         for k, v in (("resolution", "1080p"), ("fps", -1), ("fps", True), ("dropped", 1.5), ("dropped", -2),
-                     ("buffer_s", 99999), ("kbps", "6000")):
+                     ("buffer_s", 99999), ("kbps", "6000"), ("video", 264), ("audio", {"codec": "aac"})):
             with self.subTest(k=k):
                 self.assertIsNone(m.clean_stats({**STATS, k: v})[k])
 

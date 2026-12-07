@@ -71,8 +71,8 @@ def clean_stats(raw: object) -> dict:
         "dropped": dropped if type(dropped) is int and 0 <= dropped <= 10**9 else None,
         "buffer_s": _num(raw.get("buffer_s"), 7200),
         "kbps": _num(raw.get("kbps"), 1_000_000),
-        "video": _text(raw.get("video"), 40),
-        "audio": _text(raw.get("audio"), 40),
+        "video": _text(v, 40) if isinstance(v := raw.get("video"), str) else None,
+        "audio": _text(a, 40) if isinstance(a := raw.get("audio"), str) else None,
     }
 
 
