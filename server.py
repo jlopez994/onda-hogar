@@ -26,6 +26,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -339,6 +340,17 @@ def _admin(cfg: Config, method: str, path: str, body: dict | None = None):
         raise UpstreamError(type(e).__name__) from None
 
 
+# Consultas a Dispatcharr que no dependen entre sí, a la vez. Solo se usa desde los hilos de las peticiones: una tarea del
+# pool que volviera a usarlo podría quedarse esperando sitio.
+_pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="dispatcharr")
+
+
+def _parallel(*calls: Callable[[], object]) -> list:
+    """Resultados de `calls` en su orden; si alguna falla, su excepción."""
+    futures = [_pool.submit(c) for c in calls]
+    return [f.result() for f in futures]
+
+
 def _users(cfg: Config, usernames: set[str]) -> dict[str, dict]:
     """username -> usuario de Dispatcharr de los que existan, en una sola pasada (sigue la paginación si la hay)."""
     found: dict[str, dict] = {}
@@ -441,11 +453,10 @@ def _num(value: object) -> float | None:
 def _my_channels(cfg: Config, username: str, others: Sequence[str] = ()) -> dict[str, list[str]]:
     """uuid -> formatos de salida de los canales donde el usuario (o alguno de `others`) tiene un cliente (también el
     ffmpeg del diferido). Un `others` que ya no exista en Dispatcharr no aporta canales."""
-    ids = _user_ids(cfg, {username, *others})
+    ids, status = _parallel(lambda: _user_ids(cfg, {username, *others}), lambda: _admin(cfg, "GET", "/proxy/ts/status"))
     if username not in ids:
         raise UpstreamError("usuario no encontrado")
     uids = set(ids.values())
-    status = _admin(cfg, "GET", "/proxy/ts/status")
     channels = status.get("channels") if isinstance(status, dict) else None
     if not isinstance(channels, list):
         raise UpstreamError("estado inesperado")
@@ -570,9 +581,11 @@ def channel_sources(cfg: Config, uuid: str, channel: int, favorite: int | None =
                     measured: Callable[[dict], dict] = lambda stats: stats) -> list[dict]:
     """Orígenes del canal en su orden de failover, sin la carta ni los caducados. Nunca la URL (lleva credenciales).
     `measured`: Extension.measured."""
-    detail = _admin(cfg, "GET", f"/proxy/ts/status/{urllib.parse.quote(uuid, safe='')}")
-    streams = _admin(cfg, "GET", f"/api/channels/channels/{channel}/streams/")
-    accounts = _admin(cfg, "GET", "/api/m3u/accounts/")
+    detail, streams, accounts = _parallel(
+        lambda: _admin(cfg, "GET", f"/proxy/ts/status/{urllib.parse.quote(uuid, safe='')}"),
+        lambda: _admin(cfg, "GET", f"/api/channels/channels/{channel}/streams/"),
+        lambda: _admin(cfg, "GET", "/api/m3u/accounts/"),
+    )
     if not (isinstance(detail, dict) and isinstance(streams, list) and isinstance(accounts, list)):
         raise UpstreamError("orígenes inesperados")
     streams = [x for x in streams if isinstance(x, dict)]
@@ -665,9 +678,10 @@ def sources(
     def act(c: Config, user: str) -> tuple[dict, str]:
         if channel is None:
             raise Rejected(400, "peticion_invalida")
+        favorites = _pool.submit(_favorites, c)  # a la vez que se comprueba que lo ve
         uuid = _watched_uuid(c, user, channel, sorted(tv_users()))
         try:
-            favorite = _favorites(c)[1].get(channel)
+            favorite = favorites.result()[1].get(channel)
         except UpstreamError as e:  # sin la marca, la lista sigue valiendo para cambiar de origen
             log.warning("sources: favoritos ilegibles (%s)", e)
             favorite = None
