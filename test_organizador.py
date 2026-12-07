@@ -207,13 +207,16 @@ class Muestras(Base):
         api = FakeApi([ch(1, "Uno", [1, 2, 9])], [s(1, "UNO"), s(2, "UNO", account=2), s(9, "Carta", is_custom=True)])
         o = self.make(api)
         with self.assertLogs("onda-home", "INFO"):
-            o.promote("uuid-1", 2)
+            o.promote("uuid-1", 2).join()
         self.assertEqual(api.channels[1]["streams"], [2, 1, 9])
-        o.promote("uuid-1", 9)  # la carta no
+        o.promote("uuid-1", 9).join()  # la carta no
         self.assertEqual(api.channels[1]["streams"], [2, 1, 9])
+        o._pass.acquire()  # con una pasada en marcha, espera a la muestra
+        o.promote("uuid-1", 1).join()
+        o._pass.release()
+        self.assertEqual((api.channels[1]["streams"], o._waiting), ([2, 1, 9], [("uuid-1", 1)]))
         o.state["encendido"] = False
-        o.promote("uuid-1", 1)
-        self.assertEqual(api.channels[1]["streams"], [2, 1, 9])
+        self.assertIsNone(o.promote("uuid-1", 1))
 
     def test_tras_un_cambio_por_fallo_el_nuevo_va_primero(self):
         api = FakeApi([ch(1, "Uno", [1, 2, 9])], [s(1, "UNO"), s(2, "UNO", account=2), s(9, "Carta", is_custom=True)])

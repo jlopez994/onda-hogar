@@ -422,15 +422,26 @@ class Organizer:
             except Exception as e:  # uno que falla no deja sin subir a los demás
                 log.warning("organizador: no se pudo subir el origen %s: %s", sid, e)
 
-    def promote(self, uuid: str, sid: int) -> None:
-        """El origen elegido a mano desde /source pasa ya a primero: si el canal se para y se reabre (la tele reabre su
-        `.ts` tras el cambio), Dispatcharr arranca por el primero y sin esto volvería al de antes."""
+    def promote(self, uuid: str, sid: int) -> threading.Thread | None:
+        """El origen elegido a mano desde /source pasa a primero ya, en otro hilo (son varias consultas y /source tiene
+        plazo): si el canal se para y se reabre, Dispatcharr arranca por el primero y volvería al de antes. Con una
+        pasada en marcha espera a que acabe, como en la muestra."""
         if not self.state["encendido"]:
-            return
-        try:
-            self._promote(uuid, sid)
-        except Exception as e:  # noqa: BLE001 - el cambio ya está hecho; la muestra lo volverá a intentar
-            log.warning("organizador: no se pudo subir el origen elegido %s: %s", sid, e)
+            return None
+
+        def run() -> None:
+            if not self._pass.acquire(blocking=False):
+                self._waiting.append((uuid, sid))
+                return
+            try:
+                self._promote(uuid, sid)
+            except Exception as e:  # noqa: BLE001 - el cambio ya está hecho; la muestra lo volverá a intentar
+                log.warning("organizador: no se pudo subir el origen elegido %s: %s", sid, e)
+            finally:
+                self._pass.release()
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        return thread
 
     def _promote(self, uuid: str, sid: int) -> None:
         found = self._api("POST", "/api/channels/channels/by-uuids/", {"uuids": [uuid]})
