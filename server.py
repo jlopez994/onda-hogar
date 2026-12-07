@@ -691,9 +691,10 @@ def sources(
 
 def source(
     cfg: Config, limiter: RateLimiter, source_limiter: RateLimiter, ip: str, raw: bytes, tv_users: Callable[[], set[str]] = set,
-    chosen: Callable[[str, int], None] = lambda uuid, sid: None,
+    chosen: Callable[[str, int], None] = lambda uuid, sid: None, switched: Callable[[int], object] = lambda channel: None,
 ) -> tuple[int, dict, str, str, str]:
-    """Cambia en caliente el origen del canal, para todos los que lo ven. `chosen`: Organizer.chosen."""
+    """Cambia en caliente el origen del canal, para todos los que lo ven. `chosen`: Organizer.chosen; `switched`:
+    Sessions.source_changed, para que el diferido de ese canal no siga con el códec del origen anterior."""
     channel, wanted = _ids(raw, "channel", "source")
     deadline = time.monotonic() + cfg.request_deadline - 1
 
@@ -718,7 +719,9 @@ def source(
             # Dispatcharr da 404 si al ir a cambiar ya no queda perfil libre: el hueco se ocupó tras mirarlo.
             if str(e).startswith("http 404 "):
                 raise Rejected(409, "ocupado") from None
+            switched(channel)  # sin respuesta pudo cambiarse igual; relanzar el diferido sin cambio solo cuesta unos segundos
             raise
+        switched(channel)
         return {"ok": True, "source": wanted}, "ok"
     status, payload, result, user, device = _as_user(cfg, limiter, source_limiter, ip, raw, act)
     return status, payload, f"{result} canal={channel or '-'} origen={wanted or '-'}", user, device
@@ -1467,7 +1470,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path == PATH_SOURCE and method == "POST":
             srv = self.server
             chosen = srv.organizer.chosen if srv.organizer else (lambda uuid, sid: None)
-            self._answer("source", lambda ip, raw: source(srv.cfg, srv.limiter, srv.source_limiter, ip, raw, srv.remote.users, chosen))
+            self._answer("source", lambda ip, raw: source(srv.cfg, srv.limiter, srv.source_limiter, ip, raw, srv.remote.users, chosen,
+                                                                    srv.sessions.source_changed))
         elif path == PATH_SOURCE_FAVORITE and method == "POST":
             srv = self.server
             self._answer("source_favorite", lambda ip, raw: source_favorite(srv.cfg, srv.limiter, srv.source_limiter, ip, raw, srv.remote.users))
@@ -1658,13 +1662,22 @@ def start_organizer(server: Server) -> None:
     try:
         server.organizer = organizador.Organizer(
             lambda m, p, b=None: _admin(cfg, m, p, b), cfg.organizer_dir, cfg.organizer_config, cfg.organizer_hour,
-            favorites=lambda: _favorites(cfg)[1], measured=server.extension.measured)
+            favorites=lambda: _favorites(cfg)[1], measured=server.extension.measured,
+            switched=lambda uuid: _source_changed(cfg, server.sessions, uuid))
     except OSError as e:  # sin disco no hay histéresis: mejor no ordenar que ordenar a ciegas
         log.error("organizador apagado: su carpeta %s no se puede escribir (%s)", cfg.organizer_dir, e)
         server.organizer_off = "sin_carpeta"
         return
     threading.Thread(target=server.organizer.loop, daemon=True).start()
     log.info("organizador encendido: noche a las %02d:00 UTC", cfg.organizer_hour)
+
+
+def _source_changed(cfg: Config, sessions: "timeshift.Sessions", uuid: str) -> None:
+    """Dispatcharr cambió solo de origen (un fallo): al diferido de ese canal, por su id."""
+    found = _admin(cfg, "POST", "/api/channels/channels/by-uuids/", {"uuids": [uuid]})
+    for ch in found if isinstance(found, list) else []:
+        if isinstance(ch, dict) and type(ch.get("id")) is int:
+            sessions.source_changed(ch["id"])
 
 
 def start_admin(server: Server) -> None:

@@ -33,6 +33,8 @@ FLAGS = "delete_segments+independent_segments+temp_file+omit_endlist"
 RESTART_FLAGS = "+append_list+discont_start"
 # new_client_behind_seconds de Dispatcharr: al reconectar vuelve a mandar lo que ya está en la lista.
 REJOIN_BEHIND = 5.0
+# Tras un cambio de origen, lo que el búfer de Dispatcharr aún tiene del anterior: hasta pasar, no se relanza.
+SWITCH_DELAY = REJOIN_BEHIND + 1.0
 
 log = logging.getLogger("onda-home")
 
@@ -59,6 +61,7 @@ class Session:
     proc: subprocess.Popen | None = None
     exited_at: float | None = None
     restarts: list[float] = field(default_factory=list)
+    relaunch_at: float | None = None
 
     @property
     def agent(self) -> str:
@@ -160,6 +163,19 @@ class Sessions:
             self._by_token[token] = self._by_owner[(user, device)] = sess
             log.info("timeshift inicio user=%s canal=%d device=%s sesion=%s", user, stream_id, device, token[:8])
             return token, True
+
+    def source_changed(self, stream_id: int) -> int:
+        """El canal cambió de origen. Su ffmpeg copia el vídeo tal cual y seguiría escribiendo el nuevo con el códec y el
+        audio del anterior (imagen rota, audios mezclados): se corta ya y se relanza en la misma lista, con
+        discontinuidad, pasado SWITCH_DELAY. No cuenta como caída. Devuelve cuántas sesiones."""
+        with self._lock:
+            found = [x for x in self._by_token.values() if x.stream_id == stream_id]
+            for sess in found:
+                if sess.proc is not None and sess.proc.poll() is None:
+                    sess.proc.kill()
+                sess.relaunch_at = self._clock() + SWITCH_DELAY
+                log.info("timeshift cambio de origen user=%s canal=%d sesion=%s", sess.user, stream_id, sess.token[:8])
+        return len(found)
 
     def get(self, token: str) -> Session | None:
         """La sesión del token, renovada; None si no existe."""
@@ -299,6 +315,18 @@ class Sessions:
         started = os.path.exists(os.path.join(sess.dir, PLAYLIST))
         if not started and now - sess.created > cfg.timeshift_start_timeout:
             return "sin_trozos"
+        if sess.relaunch_at is not None:
+            if now < sess.relaunch_at:
+                return None
+            if sess.proc is not None and sess.proc.poll() is None:  # el kill de source_changed lo deja muriendo
+                sess.proc.kill()
+            sess.relaunch_at = sess.exited_at = None
+            try:
+                self._spawn(sess, append=started)
+            except OSError as e:
+                log.warning("timeshift sesion=%s no se pudo relanzar ffmpeg: %s", sess.token[:8], type(e).__name__)
+                return "ffmpeg_caido"
+            return None
         if sess.proc.poll() is None:
             return None
         if sess.exited_at is None:
