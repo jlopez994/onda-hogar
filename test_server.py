@@ -253,6 +253,19 @@ class EsperaConexionTest(unittest.TestCase):
             s.wait_released(cfg, ["onda-diferido/x"], timeout=5)  # Dispatcharr caído: no se espera
 
 
+class ParaleloTest(unittest.TestCase):
+    def test_a_la_vez_y_en_orden(self):
+        # Las dos esperan a la otra: en serie no acabarían antes del plazo de la barrera.
+        gate = threading.Barrier(2, timeout=2)
+        self.assertEqual(s._parallel(lambda: (gate.wait(), "a")[1], lambda: (gate.wait(), "b")[1]), ["a", "b"])
+
+    def test_un_fallo_se_propaga(self):
+        def boom():
+            raise s.UpstreamError("caído")
+        with self.assertRaises(s.UpstreamError):
+            s._parallel(lambda: 1, boom)
+
+
 class OndaTest(unittest.TestCase):
     def setUp(self) -> None:
         self.fake = ThreadingHTTPServer(("127.0.0.1", 0), FakeDispatcharr)
