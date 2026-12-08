@@ -54,9 +54,16 @@ docker compose pull && docker compose up -d
 
 ### Acceder desde fuera de casa
 
-Onda no pone ningún relé ni servidor en medio: el acceso desde fuera lo pones tú. Lo más sencillo es la VPN de tu
-router (WireGuard) o [Tailscale](https://tailscale.com) en el servidor y en tus aparatos. No abras el puerto a
-internet sin https.
+Onda no pone ningún relé ni servidor en medio: el acceso desde fuera lo pones tú, de una de estas dos formas.
+
+- **https con tu dominio** (sin nada en los aparatos): apunta un dominio o DDNS a tu IP, redirige el puerto 443 del
+  router a este equipo, pon `ONDA_DOMINIO=tu.dominio` en `.env` y arranca con
+  `docker compose -f docker-compose.yml -f docker-compose.publico.yml up -d` (o con `docker-compose.existing.yml`).
+  Caddy saca el certificado solo y a internet solo salen las rutas de las apps; el panel de Dispatcharr sigue
+  solo en casa. En la app, la lista va con `https://tu.dominio`. No sirve si tu operador te pone tras CGNAT.
+- **VPN**: la de tu router (WireGuard) o [Tailscale](https://tailscale.com) en el servidor y en tus aparatos.
+
+No abras a internet el puerto de casa (`ONDA_PORT`): va sin https y deja ver todo Dispatcharr.
 
 ### Conectarlo con la app
 
@@ -142,9 +149,16 @@ docker compose pull && docker compose up -d
 
 ### Access from outside your home
 
-Onda runs no relay or server in between: remote access is up to you. The simplest options are your router's VPN
-(WireGuard) or [Tailscale](https://tailscale.com) on the server and your devices. Do not expose the port to the
-internet without https.
+Onda runs no relay or server in between: remote access is up to you, in one of two ways.
+
+- **https with your domain** (nothing to set up on the devices): point a domain or DDNS name at your IP, forward
+  port 443 on your router to this machine, set `ONDA_DOMINIO=your.domain` in `.env` and start with
+  `docker compose -f docker-compose.yml -f docker-compose.publico.yml up -d` (or with `docker-compose.existing.yml`).
+  Caddy gets the certificate on its own and only the app routes reach the internet; the Dispatcharr dashboard stays
+  home-only. In the app, use `https://your.domain` for the list. It doesn't work if your ISP puts you behind CGNAT.
+- **VPN**: your router's (WireGuard) or [Tailscale](https://tailscale.com) on the server and your devices.
+
+Do not expose the home port (`ONDA_PORT`) to the internet: it has no https and shows all of Dispatcharr.
 
 ### Connect it to the app
 

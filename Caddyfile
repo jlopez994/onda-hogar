@@ -1,4 +1,11 @@
-# Un solo origen para las apps: la API de Onda en /onda/v1/ y todo lo demás (Xtream, web) a Dispatcharr.
+# Puertos del sitio público (publico/onda.caddy, docker-compose.publico.yml); sin él no se usan.
+{
+	http_port 8080
+	https_port 8443
+	auto_https disable_redirects
+}
+
+# En casa, un solo origen para las apps: la API de Onda en /onda/v1/ y todo lo demás (Xtream, web) a Dispatcharr.
 :80 {
 	handle /onda/v1/* {
 		reverse_proxy onda-home:8080
@@ -7,3 +14,5 @@
 		reverse_proxy {$DISPATCHARR_URL}
 	}
 }
+
+import /etc/caddy/publico/*.caddy

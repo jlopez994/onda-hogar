@@ -1,0 +1,15 @@
+# Acceso desde fuera de casa: https en ONDA_DOMINIO solo con lo que piden las apps. El panel de Dispatcharr y el
+# resto de su API no salen a internet.
+{$ONDA_DOMINIO} {
+	handle /onda/v1/* {
+		reverse_proxy onda-home:8080
+	}
+	# /live/…m3u8 redirige a /proxy/hls/; los logos son los stream_icon de player_api.php.
+	@xtream path /player_api.php /xmltv.php /live/* /proxy/hls/* /api/channels/logos/*
+	handle @xtream {
+		reverse_proxy {$DISPATCHARR_URL}
+	}
+	handle {
+		respond 404
+	}
+}

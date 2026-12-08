@@ -1,0 +1,10 @@
+# Acceso desde fuera de casa por https: docker compose -f docker-compose.yml -f docker-compose.publico.yml up -d
+# (o con docker-compose.existing.yml). Necesita ONDA_DOMINIO en .env apuntando a tu IP y el 443 del router a este equipo.
+services:
+  proxy:
+    environment:
+      ONDA_DOMINIO: ${ONDA_DOMINIO:?pon ONDA_DOMINIO en .env}
+    ports:
+      - 443:8443
+    volumes:
+      - ./publico:/etc/caddy/publico:ro
