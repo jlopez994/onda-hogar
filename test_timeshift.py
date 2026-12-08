@@ -144,7 +144,7 @@ class TimeshiftTest(unittest.TestCase):
         self.assertEqual((status, hdrs["Content-Type"], seg), (200, "video/mp2t", b"G" * 188))
         [args] = self.ffmpeg_calls()
         line = " ".join(args)
-        for want in ("-map 0:v:0 -map 0:a? -c copy", "-f hls -hls_time 2 -hls_list_size 1800",
+        for want in ("-rw_timeout 25000000", "-map 0:v:0 -map 0:a? -c copy", "-f hls -hls_time 2 -hls_list_size 1800",
                      f"-i {self.cfg.dispatcharr_url}/live/alice/{PASSWORD}/1.ts"):
             self.assertIn(want, line)
         self.assertNotIn("append_list", line)

@@ -33,6 +33,9 @@ FLAGS = "delete_segments+independent_segments+temp_file+omit_endlist"
 RESTART_FLAGS = "+append_list+discont_start"
 # new_client_behind_seconds de Dispatcharr: al reconectar vuelve a mandar lo que ya está en la lista.
 REJOIN_BEHIND = 5.0
+# Aguanta los parones del proveedor: relanzar reconecta 20-30 s atrás y la tele repetiría lo ya visto.
+# Por debajo de lo que espera la tele antes de recargar (30 s tras quedarse sin colchón).
+READ_TIMEOUT_US = 25_000_000
 
 log = logging.getLogger("onda-home")
 
@@ -206,7 +209,7 @@ class Sessions:
         args = [
             self._cfg.ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-user_agent", sess.agent,
             # Un canal que deja de mandar datos sin cerrar la conexión: ffmpeg se cae y se relanza.
-            "-rw_timeout", "15000000",
+            "-rw_timeout", str(READ_TIMEOUT_US),
             "-protocol_whitelist", "http,https,tcp,tls", "-f", "mpegts",
             "-i", sess.source,
             "-map", "0:v:0", "-map", "0:a?", "-c", "copy",
