@@ -28,7 +28,8 @@ XC_USERS = {"alice": "xc-alice-1234", "bob": "xc-bob-5678", "carol": "xc-carol-9
 ADMIN_KEY = "clave-admin"
 # Lo que devuelve la API de admin de 0.32.0: usuarios y estado del proxy (alice emite a la tele en dos canales).
 ADMIN_GET = {
-    "/api/accounts/users/": [{"id": 1, "username": "alice"}, {"id": 2, "username": "bob"}, {"id": 3, "username": "carol"}],
+    "/api/accounts/users/": [{"id": 1, "username": "alice", "user_level": 1}, {"id": 2, "username": "bob", "user_level": 10},
+                             {"id": 3, "username": "carol", "user_level": 0}],
     "/api/channels/groups/": [{"id": 10, "name": "XX| NACIONALES", "m3u_accounts": [{"stream_count": 40}]},
                               {"id": 11, "name": "Mis canales", "m3u_accounts": []}],
     "/proxy/ts/status": {
@@ -593,16 +594,16 @@ class OndaTest(unittest.TestCase):
             self.assertIsNone(srv.organizer)
             srv.server_close()
 
-    # --- administración: Ajustes → «Tu servidor» con el PIN del servidor ---
+    # --- administración: Ajustes → «Tu servidor», solo para admins de Dispatcharr (bob) ---
 
-    def with_admin(self, pin: str = "123456") -> None:
+    def with_admin(self) -> None:
         import admin
         folder = tempfile.mkdtemp()
         self.start_app(dataclasses.replace(self.cfg, organizer_dir=folder, organizer_config=os.path.join(folder, "no.toml")))
-        self.app.admin = admin.Admin(folder, pin)
+        self.app.admin = admin.Tokens()
 
-    def login(self, pin: str = "123456", device: str = "Pixel 8", user: str = "bob", headers: dict | None = None, **extra):
-        body = {"username": user, "password": XC_USERS[user], "device": device, "pin": pin, **extra}
+    def login(self, device: str = "Pixel 8", user: str = "bob", headers: dict | None = None, **extra):
+        body = {"username": user, "password": XC_USERS[user], "device": device, **extra}
         return self.call("POST", s.PATH_ADMIN_LOGIN, body, headers)
 
     def token(self, device: str = "Pixel 8") -> str:
@@ -614,18 +615,26 @@ class OndaTest(unittest.TestCase):
         body = {"username": "bob", "password": XC_USERS["bob"], "device": device, "token": token, **extra}
         return self.call("POST", s.PATH_ADMIN_ORGANIZER, body)[:2]
 
-    def test_admin_entra_con_el_pin_y_el_permiso_es_de_ese_aparato(self) -> None:
+    def test_admin_entra_el_admin_de_dispatcharr_y_el_permiso_es_de_ese_aparato(self) -> None:
         self.with_admin()
-        self.assertEqual(self.login("654321")[:2], (401, {"error": "pin_incorrecto"}))
-        self.assertEqual(self.call("POST", s.PATH_ADMIN_LOGIN, {"username": "bob", "password": "mala", "device": "x", "pin": "123456"})[:2],
+        self.assertEqual(self.login(user="alice")[:2], (403, {"error": "solo_administradores"}))
+        self.assertEqual(self.call("POST", s.PATH_ADMIN_LOGIN, {"username": "bob", "password": "mala", "device": "x"})[:2],
                          (401, {"error": "credenciales_invalidas"}))
-        status, body, _ = self.login()
+        status, body, _ = self.login(pin="000000", new_pin="1")  # lo que mandan las apps de antes no cuenta
         self.assertEqual((status, body["expires_in"], len(body["token"]) > 30), (200, 12 * 3600, True))
         self.assertEqual(self.org(body["token"])[0], 200)
         self.assertEqual(self.org(body["token"], device="Otro"), (401, {"error": "sin_permiso"}))
         self.assertEqual(self.org("inventado"), (401, {"error": "sin_permiso"}))
         alice = {"username": "alice", "password": XC_USERS["alice"], "device": "Pixel 8", "token": body["token"]}
         self.assertEqual(self.call("POST", s.PATH_ADMIN_ORGANIZER, alice)[:2], (401, {"error": "sin_permiso"}))
+
+    def test_admin_quitarle_el_admin_corta_su_permiso(self) -> None:
+        self.with_admin()
+        tok = self.token()
+        users = [{**u, "user_level": 1} if u["username"] == "bob" else u for u in ADMIN_GET["/api/accounts/users/"]]
+        with mock.patch.dict(ADMIN_GET, {"/api/accounts/users/": users}):
+            self.assertEqual(self.org(tok), (403, {"error": "solo_administradores"}))
+        self.assertEqual(self.org(tok)[0], 200)
 
     def test_admin_solo_por_https_o_desde_casa(self) -> None:
         self.with_admin()
@@ -634,29 +643,6 @@ class OndaTest(unittest.TestCase):
         self.assertEqual(self.login(headers={**fuera, "X-Forwarded-Proto": "https"})[0], 200)
         for ip in ("192.168.1.20", "100.100.1.2", "fd7a:115c::1", "::ffff:10.0.0.4"):
             self.assertEqual(self.login(headers={"X-Forwarded-For": ip})[0], 200, ip)
-
-    def test_admin_bloquea_tras_cinco_pin_malos(self) -> None:
-        self.with_admin()
-        for _ in range(5):
-            self.assertEqual(self.login("000000")[0], 401)
-        status, body, hdrs = self.login()
-        self.assertEqual((status, body["error"]), (429, "bloqueado"))
-        self.assertTrue(800 < body["retry_after"] <= 900 and hdrs["Retry-After"] == str(body["retry_after"]))
-        log = io.StringIO()
-        with mock.patch.object(s.log, "info", lambda *a: log.write(a[0] % a[1:])):
-            self.login("777777", device="Otro")  # otro aparato desde la misma IP y el mismo usuario: también
-        self.assertNotIn("777777", log.getvalue())
-
-    def test_admin_cambia_el_pin_y_anula_los_permisos(self) -> None:
-        self.with_admin()
-        old = self.token()
-        self.assertEqual(self.login(new_pin="12345")[:2], (400, {"error": "pin_no_valido"}))
-        status, body, _ = self.login(new_pin="24681357")
-        self.assertEqual(status, 200)
-        self.assertEqual(self.org(old), (401, {"error": "sin_permiso"}))
-        self.assertEqual(self.org(body["token"])[0], 200)
-        self.assertEqual(self.login()[:2], (401, {"error": "pin_incorrecto"}))
-        self.assertEqual(self.login("24681357")[0], 200)
 
     def test_admin_sin_carpeta_o_sin_clave(self) -> None:
         self.assertEqual(self.login()[:2], (503, {"error": "sin_carpeta"}))
