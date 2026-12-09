@@ -88,13 +88,9 @@ crear los que faltan; nunca toca el nombre, el número ni el grupo de tus canale
 
 En el móvil o la tableta, Ajustes → «Tu servidor» enseña cómo fue la última pasada, ordena ahora, apaga la de cada
 noche, reagrupa los canales con vista previa y edita la configuración del organizador (lo guardado ahí manda sobre
-`config/organizador.toml`). Lo protege el **PIN de administración** de este servidor:
-
-- Ponlo en `ADMIN_PIN` del `.env` (6 cifras o más). Si no lo pones, al arrancar la primera vez se genera uno y sale una
-  vez en el log: `docker compose logs onda-home | grep PIN`.
-- Cámbialo desde la app («Cambiar PIN»); manda sobre `ADMIN_PIN` hasta que cambies esa variable.
-- Si lo olvidas, pon otro valor en `ADMIN_PIN` y reinicia, o borra su fichero y reinicia:
-  `docker compose exec onda-home rm /var/onda/organizador/admin.json && docker compose restart onda-home`.
+`config/organizador.toml`). Solo entra quien tenga en la app la lista de un usuario **administrador de Dispatcharr**:
+quién administra se decide en Dispatcharr, como el resto de usuarios. Lo que cambies vale para todos los usuarios del
+servidor, porque los canales de Dispatcharr son comunes. Pon usuarios normales en las teles de los demás.
 
 Solo funciona por https o desde casa o tu VPN. Detalle en [docs/api.md](docs/api.md#administración-desde-la-app).
 
@@ -183,12 +179,8 @@ create the missing ones; it never changes the name, number or group of your chan
 
 On a phone or tablet, Settings → "Your server" shows how the last run went, runs it now, turns the nightly run off,
 regroups channels with a preview and edits the organizer settings (what you save there overrides
-`config/organizador.toml`). It is protected by this server's **admin PIN**:
-
-- Set it in `ADMIN_PIN` in `.env` (6 digits or more). If you don't, one is generated on first start and printed once in
-  the log: `docker compose logs onda-home | grep PIN`.
-- Change it from the app ("Change PIN"); it overrides `ADMIN_PIN` until you change that variable.
-- If you forget it, set a different `ADMIN_PIN` and restart, or delete its file and restart:
-  `docker compose exec onda-home rm /var/onda/organizador/admin.json && docker compose restart onda-home`.
+`config/organizador.toml`). Only a playlist with a **Dispatcharr admin** user gets in: who manages the server is decided
+in Dispatcharr, like every other user. What you change applies to every user of the server, because Dispatcharr's
+channels are shared. Give everyone else's TVs regular users.
 
 It only works over https or from your home network or VPN.

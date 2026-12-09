@@ -25,7 +25,6 @@ services:
     environment:
       DISPATCHARR_URL: http://dispatcharr:9191
       DISPATCHARR_API_KEY: ${DISPATCHARR_API_KEY:-}
-      ADMIN_PIN: ${ADMIN_PIN:-}
     volumes:
       - onda_timeshift:/var/onda/timeshift
       - onda_grabaciones:/var/onda/grabaciones

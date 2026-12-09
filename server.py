@@ -150,8 +150,6 @@ class Config:
     organizer_hour: int = 4
     # La app lo consulta al abrir «Servidor» y cada pocos segundos mientras ordena.
     organizer_max: int = 30
-    # PIN de administración de las apps (admin.py); vacío: el guardado o uno generado.
-    admin_pin: str = ""
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -160,9 +158,6 @@ class Config:
         # urllib también abre file:// y otros esquemas: solo http(s) hacia Dispatcharr.
         if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
             raise SystemExit(f"DISPATCHARR_URL tiene que empezar por http:// o https:// (es {url!r})")
-        pin = env.get("ADMIN_PIN", "").strip()
-        if pin and not admin.valid_pin(pin):
-            raise SystemExit(f"ADMIN_PIN tiene que ser de {admin.MIN_DIGITS} a {admin.MAX_DIGITS} cifras")
         return cls(
             dispatcharr_url=url.rstrip("/"),
             version=env.get("ONDA_VERSION") or cls.version,
@@ -196,7 +191,6 @@ class Config:
             organizer_dir=env.get("ORGANIZADOR_DIR", cls.organizer_dir),
             organizer_config=env.get("ORGANIZADOR_CONFIG", cls.organizer_config),
             organizer_hour=_hour(env, "ORGANIZADOR_HORA", cls.organizer_hour),
-            admin_pin=pin,
         )
 
 
@@ -797,9 +791,9 @@ def _body(raw: bytes) -> dict:
 
 
 def _as_admin(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimiter, ip: str, raw: bytes, secure: bool,
-              adm: "admin.Admin | None", act: Callable[[Config, str, str, dict], tuple], login: bool = False):
-    """Las rutas de administración: solo por https o desde casa, con el usuario y contraseña XC y, salvo al entrar, un
-    permiso de admin/login de ese usuario y aparato. `act(cfg, usuario, aparato, cuerpo)`."""
+              adm: "admin.Tokens | None", act: Callable[[Config, str, str, dict], tuple], login: bool = False):
+    """Las rutas de administración: solo por https o desde casa, con el usuario y contraseña XC de un admin de
+    Dispatcharr y, salvo al entrar, un permiso de admin/login de ese usuario y aparato. `act(cfg, usuario, aparato, cuerpo)`."""
     parsed, data = parse_request(raw), _body(raw)
     if not secure:
         username, device = (parsed[0], parsed[2]) if parsed else ("-", "-")
@@ -808,41 +802,28 @@ def _as_admin(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimiter, ip:
     def wrapped(c: Config, user: str) -> tuple:
         if adm is None:
             raise Rejected(503, "sin_carpeta")
-        if not login and not adm.tokens.valid(data.get("token"), user, parsed[2]):
+        if not login and not adm.valid(data.get("token"), user, parsed[2]):
             raise Rejected(401, "sin_permiso")
+        # En cada petición: quitarle el admin en Dispatcharr corta ya, sin esperar a que caduque el permiso.
+        found = _users(c, {user}).get(user)
+        if found is None:
+            raise UpstreamError("usuario no encontrado")
+        if not admin.is_admin(found):
+            raise Rejected(403, "solo_administradores")
         return act(c, user, parsed[2], data)
     return _as_user(cfg, limiter, admin_limiter, ip, raw, wrapped)
 
 
 def admin_login(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimiter, ip: str, raw: bytes, secure: bool,
-                adm: "admin.Admin | None") -> tuple[int, dict, str, str, str]:
-    """Con el PIN, un permiso temporal para este aparato; con `new_pin`, además cambia el PIN y anula los demás."""
+                adm: "admin.Tokens | None") -> tuple[int, dict, str, str, str]:
+    """Un permiso temporal para este aparato. El `pin` de las apps de antes se ignora."""
     def act(c: Config, user: str, device: str, data: dict) -> tuple[dict, str]:
-        pin, new = data.get("pin"), data.get("new_pin")
-        if not isinstance(pin, str) or not 0 < len(pin) <= admin.MAX_DIGITS:
-            raise Rejected(400, "peticion_invalida")
-        if new is not None and not admin.valid_pin(new):
-            raise Rejected(400, "pin_no_valido")
-        keys = (f"ip:{ip}", f"aparato:{device}", f"usuario:{user}")
-        if wait := adm.lockout.attempt(keys):
-            raise Rejected(429, "bloqueado", retry_after=math.ceil(wait))
-        ok = adm.check(pin)
-        adm.lockout.done(keys, ok)
-        if not ok:
-            raise Rejected(401, "pin_incorrecto")
-        if new is not None:
-            try:
-                adm.change(new)
-            except OSError as e:
-                log.error("admin: no se pudo guardar el PIN nuevo: %s", e)
-                raise Rejected(500, "no_se_pudo_guardar") from None
-        return {"token": adm.tokens.issue(user, device), "expires_in": int(admin.TOKEN_TTL)}, \
-            "ok(pin_cambiado)" if new is not None else "ok"
+        return {"token": adm.issue(user, device), "expires_in": int(admin.TOKEN_TTL)}, "ok"
     return _as_admin(cfg, limiter, admin_limiter, ip, raw, secure, adm, act, login=True)
 
 
 def admin_organizer(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimiter, ip: str, raw: bytes, secure: bool,
-                    adm: "admin.Admin | None", org: "organizador.Organizer | None", off: str) -> tuple[int, dict, str, str, str]:
+                    adm: "admin.Tokens | None", org: "organizador.Organizer | None", off: str) -> tuple[int, dict, str, str, str]:
     """Estado del organizador y sus acciones: `run`, `enabled`, `preview`, `regroup`, `number_preview`, `number` y
     `number_undo` (docs/api.md)."""
     def act(c: Config, user: str, device: str, data: dict) -> tuple[dict, str]:
@@ -878,7 +859,7 @@ def admin_organizer(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimite
 
 
 def admin_config(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimiter, ip: str, raw: bytes, secure: bool,
-                 adm: "admin.Admin | None") -> tuple[int, dict, str, str, str]:
+                 adm: "admin.Tokens | None") -> tuple[int, dict, str, str, str]:
     """Lee o guarda (`config`) la configuración del organizador, con los grupos de los proveedores para elegir."""
     def act(c: Config, user: str, device: str, data: dict) -> tuple[dict, str]:
         try:  # antes de guardar: un fallo aquí no puede dejar guardada una configuración que la app cree que no
@@ -1654,7 +1635,7 @@ def make_server(cfg: Config, host: str = "0.0.0.0", limiter: RateLimiter | None 
     server.organizer = None  # lo pone main: escribe en disco y habla con Dispatcharr en segundo plano
     server.organizer_off = "apagado_en_servidor"
     server.organizer_limiter = RateLimiter(cfg.organizer_max, cfg.rate_window)
-    server.admin = None  # lo pone main: escribe el PIN en disco
+    server.admin = None  # lo pone main, si hay carpeta de estado
     server.extension = extension or Extension()
     server.extension.setup(server)
     return server
@@ -1681,8 +1662,8 @@ def start_admin(server: Server) -> None:
     cfg = server.cfg
     try:
         os.makedirs(cfg.organizer_dir, exist_ok=True)
-        server.admin = admin.Admin(cfg.organizer_dir, cfg.admin_pin)
-    except OSError as e:  # sin guardar el PIN no hay administración desde la app
+        server.admin = admin.Tokens()
+    except OSError as e:  # lo que se administra se guarda ahí
         log.error("admin apagado: su carpeta %s no se puede escribir (%s)", cfg.organizer_dir, e)
 
 

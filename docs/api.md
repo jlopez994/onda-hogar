@@ -20,12 +20,12 @@ Siempre `{"error": "<código>"}`:
 
 | Status | Código | Cuándo |
 |---|---|---|
-| 400 | `peticion_invalida`, `pin_no_valido`, `config_no_valida` | cuerpo o parámetros que no valen |
-| 401 | `credenciales_invalidas`, `pin_incorrecto`, `sin_permiso` | usuario o contraseña mala; PIN de administración malo; permiso de administración que no vale |
-| 403 | `solo_en_casa` | administración por http desde fuera de casa |
+| 400 | `peticion_invalida`, `config_no_valida` | cuerpo o parámetros que no valen |
+| 401 | `credenciales_invalidas`, `sin_permiso` | usuario o contraseña mala; permiso de administración que no vale |
+| 403 | `solo_en_casa`, `solo_administradores` | administración por http desde fuera de casa; administración con un usuario que no es admin de Dispatcharr |
 | 404 | `no_existe`, `no_lo_estas_viendo`, `tele_no_conectada`, `no_encontrado` | según la ruta |
 | 409 | `ocupado`, `origen_no_valido`, `no_esta_grabando`, `otro_canal`, `organizador_apagado`, `recien_ordenado`, `vista_previa_caducada`, `nada_que_deshacer` | según la ruta |
-| 429 | `demasiados_intentos`, `bloqueado` | límite de intentos; demasiados PIN malos (`retry_after`, en s) |
+| 429 | `demasiados_intentos` | límite de intentos |
 | 500 | `no_se_pudo_guardar` | no se pudo escribir en la carpeta de estado |
 | 502 | `dispatcharr_no_disponible` | Dispatcharr caído o con una respuesta rara |
 | 503 | `no_configurado`, `sin_sitio`, `sin_carpeta` | sin clave de API; sin plazas o disco para el diferido; carpeta de estado sin escribir |
@@ -149,17 +149,11 @@ Lo que manda es la configuración guardada desde la app (`organizador.json` en l
 
 ## Administración desde la app
 
-En el móvil y la tableta, Ajustes → «Tu servidor» maneja el organizador y su configuración. Lo protege un **PIN de
-administración** del servidor, distinto del control parental. Nunca pasa por Onda ni por el panel: va de la app al
-servidor y aquí solo se guarda su hash (PBKDF2-SHA256 con sal) en `admin.json` de la carpeta de estado
-(`ORGANIZADOR_DIR`, `/var/onda/organizador`), con permisos 0600.
+En el móvil y la tableta, Ajustes → «Tu servidor» maneja el organizador y su configuración. Solo pueden los usuarios
+**admin de Dispatcharr** (`user_level` 10 o más): las rutas lo miran en cada petición, así que quitarle el admin en
+Dispatcharr le corta al momento, y los demás reciben `403 solo_administradores`. Lo que cambian vale para todos los
+usuarios del servidor: los canales de Dispatcharr son comunes.
 
-- **De dónde sale.** `ADMIN_PIN` en `.env` (de 6 a 32 cifras). Sin ella, al arrancar la primera vez se genera uno de 8
-  cifras y se escribe **una vez** en el log (`docker compose logs onda-home | grep PIN`). Cambiarlo desde la app
-  (`new_pin`, abajo) manda sobre `ADMIN_PIN` mientras esta no cambie.
-- **Si se olvida.** Pon otro valor en `ADMIN_PIN` y reinicia; o borra `admin.json` de la carpeta de estado
-  (`docker compose exec onda-home rm /var/onda/organizador/admin.json`) y reinicia: vale `ADMIN_PIN` si está, o se genera
-  otro y sale en el log.
 - **Dónde vale.** Solo por https o desde una dirección de casa o VPN (IPv4 privadas, `100.64.0.0/10`, `fc00::/7`, el
   propio equipo), la misma regla que los extras por http (onda-web `docs/hogar.md`); si no, `403 solo_en_casa`. La
   dirección y el esquema son los que ve el proxy del `Caddyfile` (`X-Forwarded-For`, `X-Forwarded-Proto`), que escucha
@@ -169,14 +163,12 @@ servidor y aquí solo se guarda su hash (PBKDF2-SHA256 con sal) en `admin.json` 
   carpeta de estado escribible (`503 sin_carpeta`). Un servidor sin ellas da 404: las apps lo leen como «este servidor
   no lo tiene».
 
-### Entrar y cambiar el PIN
+### Entrar
 
-`POST /onda/v1/admin/login` `{username,password,device,pin,new_pin?}` → `200 {"token":"…","expires_in":43200}`. El
-permiso vale 12 h, solo para ese usuario y ese `device`; se guarda en memoria (solo su hash), así que un reinicio lo
-anula. `401 pin_incorrecto` si el PIN no es. Tras 5 PIN malos seguidos del mismo aparato, IP o usuario, `429
-{"error":"bloqueado","retry_after":<s>}` durante 15 min, aunque el siguiente sea el bueno. Con `new_pin` (de 6 a 32
-cifras, si no `400 pin_no_valido`) cambia el PIN, anula todos los permisos que había y devuelve uno nuevo para este
-aparato.
+`POST /onda/v1/admin/login` `{username,password,device}` → `200 {"token":"…","expires_in":43200}`. El permiso vale 12 h,
+solo para ese usuario y ese `device`; se guarda en memoria (solo su hash), así que un reinicio lo anula. Un `pin` o
+`new_pin` de las apps de antes se ignora; un servidor de antes contesta `400 peticion_invalida` a un login sin `pin`, y
+la app pide actualizarlo.
 
 Las demás llevan además `token`; sin uno válido de ese usuario y aparato, `401 sin_permiso`.
 
