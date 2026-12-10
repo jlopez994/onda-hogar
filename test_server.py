@@ -410,7 +410,7 @@ class OndaTest(unittest.TestCase):
         self.assertEqual(status, 200)
         la1 = {c["name"]: c for c in body["channels"]}["La 1"]
         self.assertEqual(la1, {
-            "channel": 1, "name": "La 1", "provider": "proveedor-a", "source": "AV: LA1 RAW",
+            "channel": 1, "name": "La 1", "provider": "proveedor-a", "source": "AV: LA1 RAW", "fallback": False,
             "source_index": 2, "source_count": 3, "resolution": "1920x1080", "video_codec": "h264", "fps": 25.0,
             "audio_codec": "aac", "audio_channels": "stereo", "bitrate_kbps": 6512.4, "ffmpeg_speed": 1.02,
             "uptime_s": 61.5, "state": "active", "outputs": ["hls", "mpegts"],
@@ -422,6 +422,8 @@ class OndaTest(unittest.TestCase):
         _, body, _ = self.now("alice", XC_USERS["alice"])
         la2 = {c["name"]: c for c in body["channels"]}["La 2"]
         self.assertEqual((la2["source"], la2["source_index"], la2["fps"], la2["provider"]), ("Could Not Dispatch", None, 30.0, "custom"))
+        self.assertIs(la2["fallback"], True)
+        self.assertIs({c["name"]: c for c in body["channels"]}["La 1"]["fallback"], False)
 
     def test_now_solo_los_canales_del_usuario(self) -> None:
         _, body, _ = self.now("bob", XC_USERS["bob"])

@@ -68,7 +68,8 @@ reconocer un servidor Onda Hogar (onda-web, `docs/hogar.md`).
   usuario y las teles del mando (de cualquier usuario, como `sources`), para la pantalla de depuración y la señal de
   la tele en el mando: `channel`, `name`, `provider`, `source`, `source_index`, `source_count`,
   `resolution`, `video_codec`, `fps`, `audio_codec`, `audio_channels`, `bitrate_kbps`, `ffmpeg_speed`, `uptime_s`,
-  `state`, `outputs`. Nunca la URL del origen.
+  `state`, `outputs`, `fallback`. `fallback`: lo que se ve es la carta del plugin `could_not_dispatch` («Canal no
+  disponible»), porque ningún proveedor de ese canal tenía conexión libre. Nunca la URL del origen.
 - `POST /onda/v1/sources` `+ {channel}` → `200 {"channel","sources":[{id,name,provider,resolution,fps,current,busy,favorite}]}`,
   o `404 no_lo_estas_viendo`. Los orígenes del canal, en su orden de failover.
 - `POST /onda/v1/source` `+ {channel,source}` → `200 {"ok":true,"source"}`, `409 ocupado` u `409 origen_no_valido`.
