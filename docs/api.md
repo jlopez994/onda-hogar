@@ -44,7 +44,7 @@ Siempre `{"error": "<código>"}`:
 |---|---|---|
 | 400 | `peticion_invalida`, `config_no_valida`, `demasiado_lejos` | cuerpo o parámetros que no valen; grabación a más de 7 días |
 | 401 | `credenciales_invalidas`, `sin_permiso` | usuario o contraseña mala; permiso de administración que no vale |
-| 403 | `solo_en_casa`, `solo_administradores`, `solo_quien_la_programo` | administración por http desde fuera de casa; administración con un usuario que no es admin de Dispatcharr; borrar una grabación de otro |
+| 403 | `solo_en_casa`, `solo_administradores`, `sin_permiso` | administración por http desde fuera de casa; administración con un usuario que no es admin de Dispatcharr; borrar una grabación de otro |
 | 404 | `no_existe`, `no_lo_estas_viendo`, `tele_no_conectada`, `no_encontrado` | según la ruta |
 | 409 | `ocupado`, `origen_no_valido`, `no_esta_grabando`, `demasiadas_programadas`, `otro_canal`, `organizador_apagado`, `recien_ordenado`, `vista_previa_caducada`, `nada_que_deshacer` | según la ruta |
 | 429 | `demasiados_intentos`, `demasiadas_conexiones` | límite de intentos; demasiadas peticiones a la vez desde una IP |
@@ -112,8 +112,8 @@ apps lo toman como `true`.
   usuario tiene como mucho 20 programadas sin empezar (`RECORD_PENDING_MAX`); con más,
   `409 {"error":"demasiadas_programadas","max":20}`. `temp: true` la marca como de un aviso: se borra sola unas horas
   después de acabar (`RULES_KEEP_HOURS`, 3).
-- `POST /onda/v1/record/delete` `+ {id}` → `200 {"deleted":true}`, `403 solo_quien_la_programo` o `404 no_existe`. Si
-  está grabando, la para antes. A quien no es admin, un id que no es suyo da 403 exista o no.
+- `POST /onda/v1/record/delete` `+ {id}` → `200 {"deleted":true}`, `403 sin_permiso` (no la programó él ni es admin)
+  o `404 no_existe`. Si está grabando, la para antes. A quien no es admin, un id que no es suyo da 403 exista o no.
 - `POST /onda/v1/record/stop` `+ {id}` → `200 {"stopped":true}`, `404 no_existe` o `409 no_esta_grabando`. Para una en
   curso y se queda con lo grabado.
 - `POST /onda/v1/record/keep` `+ {id}` → `200 {"kept":true}` o `404 no_existe`. Ya no se borra sola.

@@ -368,7 +368,7 @@ class GrabacionesTest(unittest.TestCase):
         # Una de otro que ya existía: «Grabar» la devuelve, pero no es suya.
         self.assertIs(self.post(s.PATH_RECORD, channel=1, start=at(200), end=at(260), title="x")[1]["recording"]["canDelete"], False)
         for rid in (13, bob["id"]):
-            self.assertEqual(self.post(s.PATH_RECORD_DELETE, id=rid)[:2], (403, {"error": "solo_quien_la_programo"}))
+            self.assertEqual(self.post(s.PATH_RECORD_DELETE, id=rid)[:2], (403, {"error": "sin_permiso"}))
         self.assertEqual(self.fake.deleted, [])
         self.assertEqual(self.post(s.PATH_RECORD_STOP, id=10)[0], 200)  # parar, cualquiera
         self.start_app(self.cfg)  # sobrevive a un reinicio

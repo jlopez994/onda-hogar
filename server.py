@@ -1175,7 +1175,7 @@ def record_delete(cfg: Config, limiter: RateLimiter, record_limiter: RateLimiter
         if rid is None:
             raise Rejected(400, "peticion_invalida")
         if creators.of(rid) != user and not _is_admin(c, user):
-            raise Rejected(403, "solo_quien_la_programo")
+            raise Rejected(403, "sin_permiso")
         try:
             _admin(c, "DELETE", f"/api/channels/recordings/{rid}/")
         except UpstreamError as e:
