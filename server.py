@@ -1044,7 +1044,11 @@ def _is_admin(cfg: Config, user: str) -> bool:
 def _with_can_delete(cfg: Config, user: str, creators: "creadores.Creators", found: list[dict]) -> list[dict]:
     """`canDelete` en cada R: la borra quien la programó o un admin de Dispatcharr (solo se pregunta si hace falta)."""
     mine = [creators.of(r["id"]) == user for r in found]
-    anyone = not all(mine) and _is_admin(cfg, user)
+    try:
+        anyone = not all(mine) and _is_admin(cfg, user)
+    except UpstreamError as e:  # sin saber si es admin, la lista sigue valiendo: solo sus grabaciones se pueden borrar
+        log.warning("grabaciones: no se sabe si %s es admin (%s)", user, e)
+        anyone = False
     return [{**r, "canDelete": anyone or m} for r, m in zip(found, mine)]
 
 
@@ -1109,7 +1113,8 @@ def record(cfg: Config, limiter: RateLimiter, record_limiter: RateLimiter, ip: s
         temp = {reglas.TEMP_MARK: True} if json.loads(raw).get("temp") is True else {}
         with _RECORD_LOCK:
             recs = _recordings(c)
-            creators.keep(x.get("id") for x in recs)
+            if recs:  # una lista vacía puede ser Dispatcharr arrancando: no borra a todos los creadores
+                creators.keep(x.get("id") for x in recs)
             same = next((x for x in recs if x.get("channel") == channel and grabaciones.program_times(x)[0] == start), None)
             if same is not None and not temp and reglas.temporary(same):
                 # Un «Grabar» sobre lo que ya grababa un aviso es querer conservarlo: deja de ser temporal.
@@ -1129,6 +1134,8 @@ def record(cfg: Config, limiter: RateLimiter, record_limiter: RateLimiter, ip: s
                     raise
                 if isinstance(created, dict) and type(created.get("id")) is int:
                     creators.add(created["id"], user)
+                else:
+                    log.warning("grabaciones: Dispatcharr creó una sin id: no se apunta quién la programó")
         rec = same if same is not None else created
         kept = auto.kept()
         r = _r(c, rec, name, now, lambda x: auto.temp(x, kept)) if isinstance(rec, dict) else None

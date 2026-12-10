@@ -384,6 +384,25 @@ class GrabacionesTest(unittest.TestCase):
         saved = json.loads((pathlib.Path(self.cfg.organizer_dir) / "grabaciones.json").read_text())
         self.assertEqual(saved, {"19": "alice", "20": "alice"})
 
+    def test_sin_saber_quien_es_admin_la_lista_sigue(self) -> None:
+        self.assertEqual(self.rec()[0], 201)
+        real = s._users
+        s._users = lambda cfg, names: (_ for _ in ()).throw(s.UpstreamError("caído"))
+        try:
+            with self.assertLogs("onda-home", "WARNING"):
+                status, body, _ = self.post(s.PATH_RECORDINGS)
+        finally:
+            s._users = real
+        self.assertEqual((status, {r["id"] for r in body["recordings"] if r["canDelete"]}), (200, {18}))
+
+    def test_una_lista_vacia_no_borra_los_creadores(self) -> None:
+        self.assertEqual(self.rec()[0], 201)
+        saved = self.fake.recs
+        self.fake.recs = {}
+        self.assertEqual(self.rec(channel=1, start=at(200), end=at(260))[0], 201)
+        self.fake.recs = {**saved, **self.fake.recs}
+        self.assertEqual(self.app.creators.of(18), "alice")
+
     def test_tope_de_programadas_por_usuario(self) -> None:
         self.start_app(dataclasses.replace(self.cfg, record_pending_max=2))
         self.assertEqual(self.rec()[0], 201)

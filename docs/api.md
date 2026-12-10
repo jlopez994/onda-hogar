@@ -91,7 +91,7 @@ apps lo toman como `true`.
   `409 {"error":"demasiadas_programadas","max":20}`. `temp: true` la marca como de un aviso: se borra sola unas horas
   después de acabar (`RULES_KEEP_HOURS`, 3).
 - `POST /onda/v1/record/delete` `+ {id}` → `200 {"deleted":true}`, `403 solo_quien_la_programo` o `404 no_existe`. Si
-  está grabando, la para antes.
+  está grabando, la para antes. A quien no es admin, un id que no es suyo da 403 exista o no.
 - `POST /onda/v1/record/stop` `+ {id}` → `200 {"stopped":true}`, `404 no_existe` o `409 no_esta_grabando`. Para una en
   curso y se queda con lo grabado.
 - `POST /onda/v1/record/keep` `+ {id}` → `200 {"kept":true}` o `404 no_existe`. Ya no se borra sola.
