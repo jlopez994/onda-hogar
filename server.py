@@ -34,6 +34,7 @@ from types import MappingProxyType
 
 import admin
 import clasificar
+import creadores
 import grabaciones
 import mando
 import organizador
@@ -70,6 +71,8 @@ MAX_CONFIG_BODY = 32768
 # El trozo de Dispatcharr (grabación en curso) o el del HLS rehecho de un .mkv.
 REC_SEGMENT_RE = re.compile(r"seg_[0-9]{1,10}\.ts")
 MAX_RECORDING = 6 * 3600
+# Hasta cuándo se puede programar: la guía no llega mucho más lejos y así nadie llena el disco de futuras.
+MAX_AHEAD = timedelta(days=7)
 MAX_TITLE = 200
 STREAM_RE = re.compile(r"([0-9]{1,10})\.m3u8")
 # El reproductor puede repedir la URL con credenciales en cada refresco de la lista (cada ~2 s).
@@ -131,6 +134,8 @@ class Config:
     timeshift_max_bytes: int = 4 * 2**30
     recordings_max: int = 60
     record_max: int = 20
+    # Programadas pendientes de empezar por usuario.
+    record_pending_max: int = 20
     # Caché del HLS rehecho de las grabaciones terminadas: una de 2 h en 1080p son ~5 GB.
     grabaciones_dir: str = "/var/onda/grabaciones"
     grabaciones_max_bytes: int = 14 * 2**30
@@ -179,6 +184,7 @@ class Config:
             timeshift_idle=_float(env, "TIMESHIFT_IDLE", cls.timeshift_idle),
             recordings_max=_int(env, "RECORDINGS_MAX", cls.recordings_max),
             record_max=_int(env, "RECORD_MAX", cls.record_max),
+            record_pending_max=_int(env, "RECORD_PENDING_MAX", cls.record_pending_max),
             grabaciones_dir=env.get("GRABACIONES_DIR", cls.grabaciones_dir),
             timeshift_max_bytes=_gib(env, "TIMESHIFT_MAX_GB", cls.timeshift_max_bytes),
             grabaciones_max_bytes=_gib(env, "GRABACIONES_MAX_GB", cls.grabaciones_max_bytes),
@@ -1030,11 +1036,23 @@ def recordings_list(cfg: Config, cache: "grabaciones.Cache", temp: Callable[[dic
     return grabaciones.ordered(out)
 
 
+def _is_admin(cfg: Config, user: str) -> bool:
+    found = _users(cfg, {user}).get(user)
+    return found is not None and admin.is_admin(found)
+
+
+def _with_can_delete(cfg: Config, user: str, creators: "creadores.Creators", found: list[dict]) -> list[dict]:
+    """`canDelete` en cada R: la borra quien la programó o un admin de Dispatcharr (solo se pregunta si hace falta)."""
+    mine = [creators.of(r["id"]) == user for r in found]
+    anyone = not all(mine) and _is_admin(cfg, user)
+    return [{**r, "canDelete": anyone or m} for r, m in zip(found, mine)]
+
+
 def recordings(cfg: Config, limiter: RateLimiter, recordings_limiter: RateLimiter, ip: str, raw: bytes, cache: "grabaciones.Cache",
-               auto: "reglas.Auto"):
+               auto: "reglas.Auto", creators: "creadores.Creators"):
     def act(c: Config, user: str) -> tuple[dict, str]:
         kept = auto.kept()
-        found = recordings_list(c, cache, lambda rec: auto.temp(rec, kept))
+        found = _with_can_delete(c, user, creators, recordings_list(c, cache, lambda rec: auto.temp(rec, kept)))
         return {"recordings": found}, f"ok({len(found)})"
     return _as_user(cfg, limiter, recordings_limiter, ip, raw, act)
 
@@ -1068,8 +1086,10 @@ def _live_name(cfg: Config, username: str, password: str, channel: int) -> str |
     return next((str(x.get("name") or "") for x in streams if isinstance(x, dict) and str(x.get("stream_id")) == str(channel)), None)
 
 
-def record(cfg: Config, limiter: RateLimiter, record_limiter: RateLimiter, ip: str, raw: bytes, auto: "reglas.Auto"):
-    """Programa (o empieza ya) la grabación de un programa; idempotente por canal y hora de inicio."""
+def record(cfg: Config, limiter: RateLimiter, record_limiter: RateLimiter, ip: str, raw: bytes, auto: "reglas.Auto",
+           creators: "creadores.Creators"):
+    """Programa (o empieza ya) la grabación de un programa; idempotente por canal y hora de inicio. Apunta quién la
+    programó, con un tope de pendientes por usuario."""
     parsed = _parse_record(raw)
 
     def act(c: Config, user: str) -> tuple:
@@ -1079,6 +1099,8 @@ def record(cfg: Config, limiter: RateLimiter, record_limiter: RateLimiter, ip: s
         now = datetime.now(timezone.utc)
         if end <= start or end <= now or (end - start).total_seconds() > MAX_RECORDING:
             raise Rejected(400, "peticion_invalida")
+        if start - now > MAX_AHEAD:
+            raise Rejected(400, "demasiado_lejos", max_days=MAX_AHEAD.days)
         name = _live_name(c, user, json.loads(raw)["password"], channel)
         if name is None:
             raise Rejected(400, "peticion_invalida")
@@ -1086,11 +1108,16 @@ def record(cfg: Config, limiter: RateLimiter, record_limiter: RateLimiter, ip: s
         # `temp` (la programa un aviso, no un «Grabar»): se borra sola al poco de acabar el evento.
         temp = {reglas.TEMP_MARK: True} if json.loads(raw).get("temp") is True else {}
         with _RECORD_LOCK:
-            same = next((x for x in _recordings(c) if x.get("channel") == channel and grabaciones.program_times(x)[0] == start), None)
+            recs = _recordings(c)
+            creators.keep(x.get("id") for x in recs)
+            same = next((x for x in recs if x.get("channel") == channel and grabaciones.program_times(x)[0] == start), None)
             if same is not None and not temp and reglas.temporary(same):
                 # Un «Grabar» sobre lo que ya grababa un aviso es querer conservarlo: deja de ser temporal.
                 auto.conserve(same["id"])
             if same is None:
+                pending = sum(1 for x in recs if creators.of(x.get("id")) == user and grabaciones.status_of(x, now)[0] == "scheduled")
+                if pending >= c.record_pending_max:
+                    raise Rejected(409, "demasiadas_programadas", max=c.record_pending_max)
                 window = {"start_time": grabaciones.iso(start), "end_time": grabaciones.iso(end)}
                 # Con `program` Dispatcharr añade sus márgenes y el listado conserva las horas del programa.
                 body = {"channel": channel, **window, "custom_properties": {"program": {"title": title, **window}, **temp}}
@@ -1100,23 +1127,29 @@ def record(cfg: Config, limiter: RateLimiter, record_limiter: RateLimiter, ip: s
                     if str(e).startswith("http 400 "):
                         raise Rejected(400, "peticion_invalida") from None
                     raise
+                if isinstance(created, dict) and type(created.get("id")) is int:
+                    creators.add(created["id"], user)
         rec = same if same is not None else created
         kept = auto.kept()
         r = _r(c, rec, name, now, lambda x: auto.temp(x, kept)) if isinstance(rec, dict) else None
         if r is None:
             raise UpstreamError("grabación inesperada")
+        (r,) = _with_can_delete(c, user, creators, [r])
         return ({"recording": r}, f"ok(ya_existia id={r['id']})") if same is not None else ({"recording": r}, f"ok(id={r['id']})", 201)
     status, payload, result, user, device = _as_user(cfg, limiter, record_limiter, ip, raw, act)
     return status, payload, f"{result} canal={parsed[0] if parsed else '-'}", user, device
 
 
-def record_delete(cfg: Config, limiter: RateLimiter, record_limiter: RateLimiter, ip: str, raw: bytes, cache: "grabaciones.Cache"):
-    """Borra registro y fichero; si está grabando, Dispatcharr la para antes."""
+def record_delete(cfg: Config, limiter: RateLimiter, record_limiter: RateLimiter, ip: str, raw: bytes, cache: "grabaciones.Cache",
+                  creators: "creadores.Creators"):
+    """Borra registro y fichero; si está grabando, Dispatcharr la para antes. Solo quien la programó o un admin."""
     (rid,) = _ids(raw, "id")
 
     def act(c: Config, user: str) -> tuple[dict, str]:
         if rid is None:
             raise Rejected(400, "peticion_invalida")
+        if creators.of(rid) != user and not _is_admin(c, user):
+            raise Rejected(403, "solo_quien_la_programo")
         try:
             _admin(c, "DELETE", f"/api/channels/recordings/{rid}/")
         except UpstreamError as e:
@@ -1124,6 +1157,7 @@ def record_delete(cfg: Config, limiter: RateLimiter, record_limiter: RateLimiter
                 raise Rejected(404, "no_existe") from None
             raise
         cache.drop(rid)
+        creators.drop(rid)
         return {"deleted": True}, "ok"
     status, payload, result, user, device = _as_user(cfg, limiter, record_limiter, ip, raw, act)
     return status, payload, f"{result} id={rid or '-'}", user, device
@@ -1481,13 +1515,13 @@ class Handler(BaseHTTPRequestHandler):
             self._answer("source_favorite", lambda ip, raw: source_favorite(srv.cfg, srv.limiter, srv.source_limiter, ip, raw, srv.remote.users))
         elif path == PATH_RECORDINGS and method == "POST":
             srv = self.server
-            self._answer("recordings", lambda ip, raw: recordings(srv.cfg, srv.limiter, srv.recordings_limiter, ip, raw, srv.recordings, srv.rules))
+            self._answer("recordings", lambda ip, raw: recordings(srv.cfg, srv.limiter, srv.recordings_limiter, ip, raw, srv.recordings, srv.rules, srv.creators))
         elif path == PATH_RECORD and method == "POST":
             srv = self.server
-            self._answer("record", lambda ip, raw: record(srv.cfg, srv.limiter, srv.record_limiter, ip, raw, srv.rules))
+            self._answer("record", lambda ip, raw: record(srv.cfg, srv.limiter, srv.record_limiter, ip, raw, srv.rules, srv.creators))
         elif path == PATH_RECORD_DELETE and method == "POST":
             srv = self.server
-            self._answer("record_delete", lambda ip, raw: record_delete(srv.cfg, srv.limiter, srv.record_limiter, ip, raw, srv.recordings))
+            self._answer("record_delete", lambda ip, raw: record_delete(srv.cfg, srv.limiter, srv.record_limiter, ip, raw, srv.recordings, srv.creators))
         elif path == PATH_RECORD_STOP and method == "POST":
             srv = self.server
             self._answer("record_stop", lambda ip, raw: record_stop(srv.cfg, srv.limiter, srv.record_limiter, ip, raw))
@@ -1643,6 +1677,7 @@ def make_server(cfg: Config, host: str = "0.0.0.0", limiter: RateLimiter | None 
     server.recordings_limiter = RateLimiter(cfg.recordings_max, cfg.rate_window)
     server.record_limiter = RateLimiter(cfg.record_max, cfg.rate_window)
     server.recordings = grabaciones.Cache(cfg)
+    server.creators = creadores.Creators(os.path.join(cfg.organizer_dir, creadores.FILE))
     server.remote_limiter = RateLimiter(cfg.remote_max, cfg.rate_window)
     server.remote = mando.Remote()
     server.rules = reglas.Auto(

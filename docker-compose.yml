@@ -28,7 +28,7 @@ services:
     volumes:
       - onda_timeshift:/var/onda/timeshift
       - onda_grabaciones:/var/onda/grabaciones
-      # Lo que aprende el organizador; su configuración (opcional), en config/organizador.toml.
+      # Lo que aprende el organizador y quién programó cada grabación; la configuración del organizador (opcional), en config/organizador.toml.
       - onda_organizador:/var/onda/organizador
       - ./config:/etc/onda:ro
     depends_on:

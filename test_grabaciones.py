@@ -22,6 +22,7 @@ import server as s  # noqa: E402
 import test_server as ts  # noqa: E402
 
 PASSWORD = ts.XC_USERS["alice"]
+BOB = ts.XC_USERS["bob"]  # admin de Dispatcharr
 NOW = datetime.now(timezone.utc).replace(microsecond=0)
 
 
@@ -172,7 +173,9 @@ class GrabacionesTest(unittest.TestCase):
         self.cfg = s.Config(
             dispatcharr_url=f"http://127.0.0.1:{self.fake.server_address[1]}", port=0, fail_delay=0.0,
             api_key=ts.ADMIN_KEY, timeshift_dir=str(root / "ts"), ffmpeg=str(ffmpeg), timeshift_wait=2.0, grabaciones_dir=str(self.cache),
+            organizer_dir=str(root / "estado"),
         )
+        (root / "estado").mkdir()
         self.start_app(self.cfg)
 
     def start_app(self, cfg: s.Config) -> None:
@@ -230,7 +233,8 @@ class GrabacionesTest(unittest.TestCase):
         ])
         concierto = body["recordings"][0]
         self.assertEqual(concierto, {"id": 10, "channel": 1, "channel_name": "La 1", "title": "Concierto",
-                                   "start": at(-30), "end": at(30), "status": "recording", "playable": True, "temp": False})
+                                   "start": at(-30), "end": at(30), "status": "recording", "playable": True, "temp": False,
+                                   "canDelete": False})
 
     def test_estados_de_dispatcharr(self) -> None:
         def st(cp: dict, end: float = -10) -> tuple[str, bool]:
@@ -266,7 +270,8 @@ class GrabacionesTest(unittest.TestCase):
         status, body, _ = self.rec(title="  Final\n de Copa ")
         self.assertEqual(status, 201)
         self.assertEqual(body["recording"], {"id": 18, "channel": 2, "channel_name": "La 2", "title": "Final de Copa",
-                                             "start": at(90), "end": at(150), "status": "scheduled", "playable": False, "temp": False})
+                                             "start": at(90), "end": at(150), "status": "scheduled", "playable": False, "temp": False,
+                                             "canDelete": True})
         # Sin márgenes: los pone Dispatcharr al ver `program`.
         self.assertEqual(self.fake.created, [{"channel": 2, "start_time": at(90), "end_time": at(150), "custom_properties": {
             "program": {"title": "Final de Copa", "start_time": at(90), "end_time": at(150)}}}])
@@ -345,13 +350,59 @@ class GrabacionesTest(unittest.TestCase):
 
     def test_borrar(self) -> None:
         with self.assertLogs("onda-home", level="INFO") as logs:
-            self.assertEqual(self.post(s.PATH_RECORD_DELETE, id=10)[:2], (200, {"deleted": True}))
+            self.assertEqual(self.post(s.PATH_RECORD_DELETE, user="bob", password=BOB, id=10)[:2], (200, {"deleted": True}))
         self.assertIn("record_delete ip=", "\n".join(logs.output))
-        self.assertNotIn(PASSWORD, "\n".join(logs.output))
+        self.assertNotIn(BOB, "\n".join(logs.output))
         self.assertEqual(self.fake.deleted, [10])
-        self.assertEqual(self.post(s.PATH_RECORD_DELETE, id=10)[:2], (404, {"error": "no_existe"}))
+        self.assertEqual(self.post(s.PATH_RECORD_DELETE, user="bob", password=BOB, id=10)[:2], (404, {"error": "no_existe"}))
         for rid in (None, "10", 0, True):
             self.assertEqual(self.post(s.PATH_RECORD_DELETE, id=rid)[0], 400)
+
+    def test_borra_quien_la_programo_o_un_admin(self) -> None:
+        self.assertEqual(self.rec()[0], 201)  # la 18, de alice
+        bob = self.post(s.PATH_RECORD, user="bob", password=BOB, channel=1, start=at(200), end=at(260), title="De bob")[1]["recording"]
+        self.assertEqual(bob["canDelete"], True)
+        can = lambda user, password: {r["id"]: r["canDelete"] for r in self.post(s.PATH_RECORDINGS, user=user, password=password)[1]["recordings"]}
+        self.assertEqual({k for k, v in can("alice", PASSWORD).items() if v}, {18})  # las de antes, sin creador: solo admins
+        self.assertTrue(all(can("bob", BOB).values()))
+        # Una de otro que ya existía: «Grabar» la devuelve, pero no es suya.
+        self.assertIs(self.post(s.PATH_RECORD, channel=1, start=at(200), end=at(260), title="x")[1]["recording"]["canDelete"], False)
+        for rid in (13, bob["id"]):
+            self.assertEqual(self.post(s.PATH_RECORD_DELETE, id=rid)[:2], (403, {"error": "solo_quien_la_programo"}))
+        self.assertEqual(self.fake.deleted, [])
+        self.assertEqual(self.post(s.PATH_RECORD_STOP, id=10)[0], 200)  # parar, cualquiera
+        self.start_app(self.cfg)  # sobrevive a un reinicio
+        self.assertEqual(self.post(s.PATH_RECORD_DELETE, id=18)[:2], (200, {"deleted": True}))
+        self.assertEqual(self.post(s.PATH_RECORD_DELETE, user="bob", password=BOB, id=13)[0], 200)
+        self.assertEqual(self.fake.deleted, [18, 13])
+
+    def test_se_olvida_el_creador_de_las_que_ya_no_existen(self) -> None:
+        self.assertEqual(self.rec()[0], 201)
+        self.assertEqual(self.rec(channel=1, start=at(200), end=at(260))[0], 201)
+        del self.fake.recs[18]  # borrada desde Dispatcharr
+        self.assertEqual(self.rec(channel=1, start=at(300), end=at(360))[0], 201)
+        saved = json.loads((pathlib.Path(self.cfg.organizer_dir) / "grabaciones.json").read_text())
+        self.assertEqual(saved, {"19": "alice", "20": "alice"})
+
+    def test_tope_de_programadas_por_usuario(self) -> None:
+        self.start_app(dataclasses.replace(self.cfg, record_pending_max=2))
+        self.assertEqual(self.rec()[0], 201)
+        self.assertEqual(self.rec(channel=1, start=at(200), end=at(260))[0], 201)
+        self.assertEqual(self.rec()[0], 200)  # repetir una no cuenta
+        self.assertEqual(self.rec(start=at(300), end=at(360))[:2], (409, {"error": "demasiadas_programadas", "max": 2}))
+        # Las de otro usuario y las que ya empezaron no cuentan.
+        self.assertEqual(self.post(s.PATH_RECORD, user="bob", password=BOB, channel=1, start=at(400), end=at(460), title="x")[0], 201)
+        self.assertEqual(self.rec(start=at(-5), end=at(30))[0], 409)  # «empieza ya» también es una más
+        self.fake.recs[18]["custom_properties"]["status"] = "recording"
+        self.assertEqual(self.rec(start=at(300), end=at(360))[0], 201)
+
+    def test_no_mas_de_7_dias_por_delante(self) -> None:
+        lejos = NOW + timedelta(days=7, minutes=1)
+        self.assertEqual(self.rec(start=g.iso(lejos), end=g.iso(lejos + timedelta(hours=1)))[:2],
+                         (400, {"error": "demasiado_lejos", "max_days": 7}))
+        cerca = NOW + timedelta(days=6, hours=23)
+        self.assertEqual(self.rec(start=g.iso(cerca), end=g.iso(cerca + timedelta(hours=1)))[0], 201)
+        self.assertEqual(self.fake.created[0]["start_time"], g.iso(cerca))
 
     # --- parar ---
 
@@ -424,7 +475,7 @@ class GrabacionesTest(unittest.TestCase):
         loc = self.play(13)[2]["Location"]
         self.assertEqual(self.call("GET", loc)[0], 200)
         self.assertTrue((self.cache / "13").is_dir())
-        self.assertEqual(self.post(s.PATH_RECORD_DELETE, id=13)[0], 200)
+        self.assertEqual(self.post(s.PATH_RECORD_DELETE, user="bob", password=BOB, id=13)[0], 200)
         self.assertFalse((self.cache / "13").exists())
         self.assertEqual(self.call("GET", loc)[0], 404)
 
