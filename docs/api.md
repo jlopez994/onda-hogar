@@ -20,11 +20,11 @@ Siempre `{"error": "<código>"}`:
 
 | Status | Código | Cuándo |
 |---|---|---|
-| 400 | `peticion_invalida`, `config_no_valida` | cuerpo o parámetros que no valen |
+| 400 | `peticion_invalida`, `config_no_valida`, `demasiado_lejos` | cuerpo o parámetros que no valen; grabación a más de 7 días |
 | 401 | `credenciales_invalidas`, `sin_permiso` | usuario o contraseña mala; permiso de administración que no vale |
-| 403 | `solo_en_casa`, `solo_administradores` | administración por http desde fuera de casa; administración con un usuario que no es admin de Dispatcharr |
+| 403 | `solo_en_casa`, `solo_administradores`, `solo_quien_la_programo` | administración por http desde fuera de casa; administración con un usuario que no es admin de Dispatcharr; borrar una grabación de otro |
 | 404 | `no_existe`, `no_lo_estas_viendo`, `tele_no_conectada`, `no_encontrado` | según la ruta |
-| 409 | `ocupado`, `origen_no_valido`, `no_esta_grabando`, `otro_canal`, `organizador_apagado`, `recien_ordenado`, `vista_previa_caducada`, `nada_que_deshacer` | según la ruta |
+| 409 | `ocupado`, `origen_no_valido`, `no_esta_grabando`, `demasiadas_programadas`, `otro_canal`, `organizador_apagado`, `recien_ordenado`, `vista_previa_caducada`, `nada_que_deshacer` | según la ruta |
 | 429 | `demasiados_intentos` | límite de intentos |
 | 500 | `no_se_pudo_guardar` | no se pudo escribir en la carpeta de estado |
 | 502 | `dispatcharr_no_disponible` | Dispatcharr caído o con una respuesta rara |
@@ -72,19 +72,26 @@ reconocer un servidor Onda Hogar (onda-web, `docs/hogar.md`).
 
 ### Grabaciones
 
-Son las del DVR de Dispatcharr y son de toda la casa: cualquier usuario ve, programa, reproduce y borra todas.
+Son las del DVR de Dispatcharr y son de toda la casa: cualquier usuario ve, programa, reproduce, para y conserva
+todas. Borrar, solo quien la programó desde Onda o un admin de Dispatcharr (`user_level` 10 o más). Dispatcharr no
+guarda quién la programa: Onda Hogar lo apunta en `grabaciones.json` de su carpeta de estado (`ORGANIZADOR_DIR`); lo
+programado desde Dispatcharr, o antes de que existiera, solo lo borra un admin.
 
-Cada grabación (R): `{id, channel, channel_name, title, start, end, status, playable, temp}`. `status` es
+Cada grabación (R): `{id, channel, channel_name, title, start, end, status, playable, temp, canDelete}`. `status` es
 `scheduled`, `recording`, `completed` o `failed`; `playable`, si ya se puede ver; `temp`, si se borrará sola (y la app
-ofrece conservarla).
+ofrece conservarla); `canDelete`, si quien pregunta la puede borrar. Un servidor anterior no manda `canDelete`: las
+apps lo toman como `true`.
 
 - `POST /onda/v1/recordings` `{username,password,device}` → `200 {"recordings":[R…]}`: grabando primero, luego las
   programadas (la más próxima antes) y luego el resto (la más nueva antes).
 - `POST /onda/v1/record` `+ {channel,start,end,title,temp?}` → `201 {"recording":R}`, o `200` si ya existía una de ese
-  canal y esa hora de inicio. `start`/`end` en ISO 8601, como mucho 6 h; `channel` es el `stream_id` de la lista
-  Xtream del usuario. `temp: true` la marca como de un aviso: se borra sola unas horas después de acabar
-  (`RULES_KEEP_HOURS`, 3).
-- `POST /onda/v1/record/delete` `+ {id}` → `200 {"deleted":true}` o `404 no_existe`. Si está grabando, la para antes.
+  canal y esa hora de inicio. `start`/`end` en ISO 8601, como mucho 6 h y empezando en los próximos 7 días (si no,
+  `400 {"error":"demasiado_lejos","max_days":7}`); `channel` es el `stream_id` de la lista Xtream del usuario. Cada
+  usuario tiene como mucho 20 programadas sin empezar (`RECORD_PENDING_MAX`); con más,
+  `409 {"error":"demasiadas_programadas","max":20}`. `temp: true` la marca como de un aviso: se borra sola unas horas
+  después de acabar (`RULES_KEEP_HOURS`, 3).
+- `POST /onda/v1/record/delete` `+ {id}` → `200 {"deleted":true}`, `403 solo_quien_la_programo` o `404 no_existe`. Si
+  está grabando, la para antes. A quien no es admin, un id que no es suyo da 403 exista o no.
 - `POST /onda/v1/record/stop` `+ {id}` → `200 {"stopped":true}`, `404 no_existe` o `409 no_esta_grabando`. Para una en
   curso y se queda con lo grabado.
 - `POST /onda/v1/record/keep` `+ {id}` → `200 {"kept":true}` o `404 no_existe`. Ya no se borra sola.
