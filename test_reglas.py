@@ -155,6 +155,19 @@ class Planificador(unittest.TestCase):
         r.Auto(api, watching=lambda rid: rid == 2).run()
         self.assertEqual(sorted(x["id"] for x in api.recs), [2, 3])
 
+    def test_un_borrado_que_falla_no_frena_los_demas(self):
+        api = Fake()
+        api.recs = [rec(1, "Rebelde", -6, status="completed", temp=True, rid=1), rec(1, "De aviso", -6, status="completed", temp=True, rid=2)]
+        real = api.__call__
+        def flaky(m, p, b=None):
+            if m == "DELETE" and p == "/api/channels/recordings/1/":
+                raise OSError("http 500")
+            return real(m, p, b)
+        with self.assertLogs("onda-home", "WARNING") as logs:
+            r.Auto(flaky).run()
+        self.assertEqual([x["id"] for x in api.recs], [1])
+        self.assertIn("no se pudo borrar la 1", "\n".join(logs.output))
+
 
 if __name__ == "__main__":
     unittest.main()
