@@ -224,12 +224,13 @@ class Organizer:
             was, night = self.state["encendido"], self.state["noche"]
             today = datetime.fromtimestamp(self._clock(), timezone.utc).date().isoformat()
             # Las noches de cuando estaba apagado no se recuperan: al encenderlo espera a su hora, como recién instalado.
-            self.state = {**self.state, "encendido": on, "noche": night if was or not on or night == today else ""}
+            new = night if was or not on or night == today else ""
+            self.state = {**self.state, "encendido": on, "noche": new}
         try:
             self.save()
         except OSError:
-            with self._lock:
-                self.state = {**self.state, "encendido": was, "noche": night}
+            with self._lock:  # una noche hecha mientras tanto se queda
+                self.state = {**self.state, "encendido": was, "noche": night if self.state["noche"] == new else self.state["noche"]}
             raise
 
     def summary(self) -> dict:
