@@ -127,7 +127,11 @@ class Auto:
         for rid in expired(recs, now, self.keep, kept, self.older):
             if self._watching(rid):
                 continue  # alguien la está viendo: en la siguiente pasada
-            self._api("DELETE", f"/api/channels/recordings/{rid}/")
+            try:
+                self._api("DELETE", f"/api/channels/recordings/{rid}/")
+            except Exception as e:  # una que no se deja borrar no frena las demás; se reintenta en la siguiente pasada
+                log.warning("grabaciones: no se pudo borrar la %d (%s)", rid, str(e) or type(e).__name__)
+                continue
             log.info("grabaciones: borrada la %d", rid)
 
     def loop(self) -> None:

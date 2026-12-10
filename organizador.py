@@ -138,12 +138,18 @@ def _iso(ts: float) -> str:
 
 
 def next_night(now: float, hour: int, done: str) -> float:
-    """Cuándo toca la próxima noche, como la ve due(): a su hora, salvo que hoy (UTC) ya se hiciera o ya pasara la hora."""
+    """Cuándo toca la próxima noche, como la ve due(): hoy (UTC) a su hora, o ya si hoy se perdió; si no, mañana."""
     at = datetime.fromtimestamp(now, timezone.utc)
     today = at.replace(hour=hour, minute=0, second=0, microsecond=0)
-    if at.hour <= hour and done != at.date().isoformat():
+    if at.hour <= hour and done != at.date().isoformat() or missed(at, hour, done):
         return today.timestamp()
     return (today + timedelta(days=1)).timestamp()
+
+
+def missed(at: datetime, hour: int, done: str) -> bool:
+    """La de hoy se perdió (servidor apagado a su hora): se recupera al volver. Con el estado nuevo (ninguna noche aún)
+    se espera a su hora, para no ordenar en plena tarde nada más instalarlo."""
+    return at.hour > hour and bool(done) and done < at.date().isoformat()
 
 
 def can_run(last: dict | None, now: float) -> bool:
@@ -215,12 +221,16 @@ class Organizer:
         """Apagado no escribe en Dispatcharr (ni la noche ni la subida tras un fallo) pero sigue midiendo. OSError si no
         se puede guardar, y entonces no cambia."""
         with self._lock:
-            was, self.state["encendido"] = self.state["encendido"], on
+            was, night = self.state["encendido"], self.state["noche"]
+            today = datetime.fromtimestamp(self._clock(), timezone.utc).date().isoformat()
+            # Las noches de cuando estaba apagado no se recuperan: al encenderlo espera a su hora, como recién instalado.
+            new = night if was or not on or night == today else ""
+            self.state = {**self.state, "encendido": on, "noche": new}
         try:
             self.save()
         except OSError:
-            with self._lock:
-                self.state["encendido"] = was
+            with self._lock:  # una noche hecha mientras tanto se queda
+                self.state = {**self.state, "encendido": was, "noche": night if self.state["noche"] == new else self.state["noche"]}
             raise
 
     def summary(self) -> dict:
@@ -611,7 +621,8 @@ class Organizer:
 
     def due(self) -> bool:
         now = datetime.fromtimestamp(self._clock(), timezone.utc)
-        return now.hour == self.hour and self.state["noche"] != now.date().isoformat()
+        noche = self.state["noche"]
+        return now.hour == self.hour and noche != now.date().isoformat() or missed(now, self.hour, noche)
 
     def loop(self, poll: float = POLL) -> None:
         saved, failing = self._clock(), False

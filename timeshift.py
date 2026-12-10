@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 
 TOKEN_RE = re.compile(r"[0-9a-f]{32}")
 DEVICE_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
-SEGMENT_RE = re.compile(r"\d{1,10}\.ts")
+SEGMENT_RE = re.compile(r"[0-9]{1,10}\.ts")
 PLAYLIST = "index.m3u8"
 # 1800 trozos de 2 s: una hora de ventana.
 SEGMENT_SECONDS = 2

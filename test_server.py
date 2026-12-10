@@ -931,6 +931,17 @@ class OndaTest(unittest.TestCase):
         limiter.allow("nueva")
         self.assertEqual(list(limiter._hits), ["nueva"])
 
+    def test_el_limitador_no_rehace_sus_claves_en_cada_llamada(self) -> None:
+        now = [0.0]
+        limiter = s.RateLimiter(1, 60, clock=lambda: now[0])
+        now[0] = 61.0
+        for i in range(1100):  # todas vivas: podar no quitaría ninguna
+            limiter.allow(f"ip{i}")
+        hits = limiter._hits
+        now[0] = 62.0
+        limiter.allow("otra")
+        self.assertIs(limiter._hits, hits)
+
     def test_ventana_deslizante(self) -> None:
         now = [0.0]
         limiter = s.RateLimiter(2, 60, clock=lambda: now[0])
@@ -1085,6 +1096,12 @@ class OndaTest(unittest.TestCase):
         for bad in ({"TIMESHIFT_MAX_GB": "0"}, {"GRABACIONES_MAX_GB": "x"}, {"RECORDINGS_KEEP_DAYS": "-1"}, {"RECORDINGS_KEEP_DAYS": "nan"}):
             with self.subTest(env=bad), mock.patch.dict(s.os.environ, bad), self.assertRaises(SystemExit):
                 s.Config.from_env()
+
+    def test_un_numero_mal_puesto_sale_con_un_mensaje_claro(self) -> None:
+        for bad in ({"PORT": "80a"}, {"RATE_WINDOW": "un minuto"}, {"MAX_CONNECTIONS": "1.5"}):
+            with self.subTest(env=bad), mock.patch.dict(s.os.environ, bad), self.assertRaises(SystemExit) as e:
+                s.Config.from_env()
+            self.assertIn(next(iter(bad)), str(e.exception.code))
 
     def test_dispatcharr_url_solo_http(self) -> None:
         for url in ("file:///etc/passwd", "ftp://x", "dispatcharr:9191"):

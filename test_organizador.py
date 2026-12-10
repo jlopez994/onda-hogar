@@ -273,8 +273,33 @@ class Muestras(Base):
         self.assertTrue(o.due())
         o.state["noche"] = "2026-12-06"
         self.assertFalse(o.due())
-        o2 = self.make(FakeApi([], []), clock=lambda: at + 3600)
+        o2 = self.make(FakeApi([], []), clock=lambda: at - 3600)
         self.assertFalse(o2.due())
+
+    def test_la_noche_perdida_se_hace_al_volver_ese_dia(self):
+        at = datetime(2026, 12, 6, 9, 0, tzinfo=timezone.utc).timestamp()  # a las 4 estaba apagado
+        o = self.make(FakeApi([], []), clock=lambda: at)
+        o.state["noche"] = "2026-12-05"
+        self.assertTrue(o.due())
+        o.state["noche"] = "2026-12-06"
+        self.assertFalse(o.due())
+        o.state["noche"] = "2026-12-01"  # apagado varias noches (o cada noche): también
+        self.assertTrue(o.due())
+        o.state["noche"] = ""  # estado nuevo: a su hora
+        self.assertFalse(o.due())
+
+    def test_al_encenderlo_no_recupera_las_noches_de_cuando_estaba_apagado(self):
+        at = datetime(2026, 12, 6, 9, 0, tzinfo=timezone.utc).timestamp()
+        o = self.make(FakeApi([], []), clock=lambda: at)
+        o.state["noche"] = "2026-12-01"
+        o.set_enabled(False)
+        o.set_enabled(True)
+        self.assertFalse(o.due())
+        self.assertEqual(org.next_night(at, 4, o.state["noche"]), datetime(2026, 12, 7, 4, tzinfo=timezone.utc).timestamp())
+        o.state["noche"] = "2026-12-06"  # ya hecha hoy: se queda
+        o.set_enabled(False)
+        o.set_enabled(True)
+        self.assertEqual(o.state["noche"], "2026-12-06")
 
 
 # El mismo ejemplo está en los tests de las apps (Android, LG y Apple): si cambia, cambia en todas.
@@ -318,7 +343,8 @@ class Mando(Base):
         self.assertEqual(org.next_night(ts(2026, 12, 7, 4, 30), 4, "2026-12-06"), today)  # toca ya
         self.assertEqual(org.next_night(ts(2026, 12, 7, 4, 30), 4, "2026-12-07"), tomorrow)
         self.assertEqual(org.next_night(ts(2026, 12, 7, 1), 4, "2026-12-07"), tomorrow)  # ya se ordenó a mano
-        self.assertEqual(org.next_night(ts(2026, 12, 7, 5), 4, "2026-12-06"), tomorrow)  # pasó la hora
+        self.assertEqual(org.next_night(ts(2026, 12, 7, 5), 4, "2026-12-06"), today)  # se perdió: toca ya
+        self.assertEqual(org.next_night(ts(2026, 12, 7, 5), 4, ""), tomorrow)  # estado nuevo: a su hora
 
     def test_estado_nuevo_ida_y_vuelta(self):
         o = self.make(FakeApi([], []))
