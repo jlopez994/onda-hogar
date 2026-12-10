@@ -83,6 +83,17 @@ class Remote(unittest.TestCase):
         self.assertIs(m.clean_state({**STATE, "direct": True})["direct"], True)
         self.assertIsNone(m.clean_state({**STATE, "direct": 1})["direct"])
 
+    def test_mosaico(self):
+        self.assertEqual(m.clean_order({"action": "focus", "delta": -1, "channel": 3}), {"action": "focus", "delta": -1})
+        with self.assertRaises(m.Invalid):
+            m.clean_order({"action": "focus"})
+        self.assertEqual(m.clean_order({"action": "layout", "delta": 1}), {"action": "layout"})
+        self.assertIsNone(m.clean_state(STATE)["mosaic"])
+        good = {"windows": 2, "focus": 1, "layout": "split", "extra": 1}
+        self.assertEqual(m.clean_state({**STATE, "mosaic": good})["mosaic"], {"windows": 2, "focus": 1, "layout": "split"})
+        for bad in ({**good, "windows": 4}, {**good, "focus": 2}, {**good, "layout": "grid"}, {**good, "windows": True}, [1]):
+            self.assertIsNone(m.clean_state({**STATE, "mosaic": bad})["mosaic"])
+
 
 class Wait(unittest.TestCase):
     def test_la_espera_vuelve_en_cuanto_llega_una_orden(self):

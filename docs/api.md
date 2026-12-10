@@ -131,15 +131,19 @@ El móvil maneja una tele con Onda abierta, sea cual sea el usuario de cada uno.
 - `POST /onda/v1/mando/tele` `{username,password,device,name?,kind,state,wait?}` → `200 {"orders":[…]}`. La tele cuenta
   lo que tiene puesto y se lleva las órdenes pendientes; con `wait: true` espera hasta 10 s a que llegue alguna.
   `kind`: `lg`, `androidtv` o `appletv` (la Apple TV ignora `volume`). `state`: `{channel, name, title, paused, behind_s, direct,
-  stats}`. `stats` es obligatorio (con `via`): lo que mide su reproductor, como en su pantalla Señal, `{via, resolution, fps, dropped,
+  stats, mosaic}`. `mosaic`, con varios canales a la vez: `{windows, focus, layout}` (`windows` 2-3, `focus` la ventana con
+  foco desde 0, `layout` `pip` o `split`); sin mosaico o si no vale, `null`. Con mosaico, `channel`, `name`, `title` y `stats`
+  son los de la ventana con foco, y `tune`, `zap`, `reload` y `source` van a ella. `stats` es obligatorio (con `via`): lo que mide su reproductor, como en su pantalla Señal, `{via, resolution, fps, dropped,
   buffer_s, kbps, video, audio}`. `via`: `ts`, `diferido` o `grabacion`; `resolution` como `1920x1080`; `dropped`, imágenes
   perdidas; `buffer_s`, segundos recibidos por delante; `kbps`, lo que baja; `video`/`audio`, los códecs. Una cifra que la
   tele aún no sabe, o que no vale, va a `null`. Sin `stats` o sin `via`, `400 peticion_invalida`.
 - `POST /onda/v1/mando/teles` `{username,password,device}` → `200 {"teles":[{device,name,kind,state,seen_s}]}`: las
   teles que han llamado en los últimos 30 s.
 - `POST /onda/v1/mando/orden` `+ {tele, action, …}` → `200 {"ok":true}` o `404 tele_no_conectada`. `action`: `tune` y
-  `source` (con `channel`), `zap` y `volume` (con `delta`, de -10 a 10), `seek` (con `seconds`, de -3600 a 3600),
-  `toggle`, `play`, `pause`, `live`, `stop`, `reload`, `direct`, `timeshift`. Una orden que la tele no recoge en 15 s
+  `source` (con `channel`), `zap`, `volume` y `focus` (con `delta`, de -10 a 10), `seek` (con `seconds`, de -3600 a 3600),
+  `toggle`, `play`, `pause`, `live`, `stop`, `reload`, `direct`, `timeshift` y `layout`. `focus` pasa el foco del mosaico a
+  la ventana siguiente (o anterior, con `delta` negativo) y `layout` cambia entre una entera con otra flotando y mitad y
+  mitad; sin mosaico, la tele las ignora. Una orden que la tele no recoge en 15 s
   se descarta.
 
 ### Informe de la app
