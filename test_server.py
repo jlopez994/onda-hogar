@@ -856,18 +856,19 @@ class OndaTest(unittest.TestCase):
         self.assertNotIn("secreto-del-log", "\n".join(logs.output))
 
     def test_report_quita_caracteres_de_control_y_limita_las_lineas(self) -> None:
-        log = "\n".join(f"\x1b[31mlinea {i}\r" for i in range(1500))
+        log = "\n".join(f"\x1b[31mlinea {i}\r" for i in range(s.MAX_REPORT_LINES + 500))
         with self.assertLogs("onda-home", level="INFO") as logs:
             status, _, _ = self.report("alice", XC_USERS["alice"], log=log, crash=["no es texto"])
         self.assertEqual(status, 200)
         lines = [l for l in logs.output if " log| " in l]
         self.assertEqual(len(lines), s.MAX_REPORT_LINES)
-        self.assertTrue(lines[-1].endswith("[31mlinea 1499"))  # se queda con el final: lo último antes del fallo
+        self.assertTrue(lines[-1].endswith(f"[31mlinea {s.MAX_REPORT_LINES + 499}"))  # se queda con el final: lo último antes del fallo
         self.assertFalse(any("\x1b" in l or "\r" in l for l in logs.output))
         self.assertFalse(any(" crash| " in l for l in logs.output))
 
     def test_report_admite_cuerpos_grandes_pero_no_sin_limite(self) -> None:
         self.assertEqual(self.report("alice", XC_USERS["alice"], log="a" * 60_000)[0], 200)
+        self.assertEqual(self.report("alice", XC_USERS["alice"], log="a\n" * 60_000)[0], 200)  # 15 min de log: más de 64 KB
         self.assertEqual(self.report("alice", XC_USERS["alice"], log="a" * (s.MAX_REPORT_BODY + 1))[0], 400)
         # el límite grande es solo de report
         self.assertEqual(self.now("alice", XC_USERS["alice"], device="x" * s.MAX_BODY)[0], 400)
