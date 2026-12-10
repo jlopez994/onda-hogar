@@ -63,7 +63,9 @@ Onda no pone ningún relé ni servidor en medio: el acceso desde fuera lo pones 
   solo en casa. En la app, la lista va con `https://tu.dominio`. No sirve si tu operador te pone tras CGNAT.
 - **VPN**: la de tu router (WireGuard) o [Tailscale](https://tailscale.com) en el servidor y en tus aparatos.
 
-No abras a internet el puerto de casa (`ONDA_PORT`): va sin https y deja ver todo Dispatcharr.
+No abras a internet el puerto de casa (`ONDA_PORT`): va sin https y deja ver todo Dispatcharr. Si pones otro proxy
+o túnel delante de Caddy, o usas Docker Desktop, lee «La IP del cliente» en `docs/api.md`: sin `trusted_proxies`, todo
+internet parecería venir de casa.
 
 ### Conectarlo con la app
 
@@ -154,7 +156,9 @@ Onda runs no relay or server in between: remote access is up to you, in one of t
   home-only. In the app, use `https://your.domain` for the list. It doesn't work if your ISP puts you behind CGNAT.
 - **VPN**: your router's (WireGuard) or [Tailscale](https://tailscale.com) on the server and your devices.
 
-Do not expose the home port (`ONDA_PORT`) to the internet: it has no https and shows all of Dispatcharr.
+Do not expose the home port (`ONDA_PORT`) to the internet: it has no https and shows all of Dispatcharr. If you put
+another proxy or tunnel in front of Caddy, or use Docker Desktop, read «La IP del cliente» in `docs/api.md`: without
+`trusted_proxies`, the whole internet would look like it comes from home.
 
 ### Connect it to the app
 

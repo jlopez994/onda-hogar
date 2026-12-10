@@ -11,8 +11,30 @@ Dispatcharr: el proxy (`Caddyfile`) manda `/onda/v1/*` a este servicio y lo dem�
 - Los extras (diferido, grabaciones, origen, release) necesitan `DISPATCHARR_API_KEY`: sin ella responden
   `503 {"error":"no_configurado"}` (salvo `report` y el mando).
 - Las URL de reproducción repiten las credenciales en cada refresco: una vez aceptadas se recuerdan 5 min (solo su hash).
-- Límite por IP: 5 intentos de contraseña por minuto (`RATE_MAX`); cada ruta tiene además su cupo. Pasarse da
-  `429 {"error":"demasiados_intentos"}` con `Retry-After`.
+- Límite por IP (una IPv6 cuenta por su `/64`): 5 intentos de contraseña por minuto (`RATE_MAX`); cada ruta tiene
+  además su cupo. Pasarse da `429 {"error":"demasiados_intentos"}` con `Retry-After`. En `now`, `report` y las de
+  administración el cupo se mira antes de leer el cuerpo.
+- Como mucho 16 peticiones a la vez por IP (`MAX_CONNECTIONS_PER_IP`) y 64 en total (`MAX_CONNECTIONS`); pasarse da
+  `429 {"error":"demasiadas_conexiones"}` con `Retry-After: 5`. Cada petición tiene 15 s en total (`REQUEST_DEADLINE`,
+  más la espera del diferido o del mando) y el proxy corta los cuerpos de más de 512 KB.
+
+### La IP del cliente
+
+Los límites y la regla «desde casa» de la administración usan la IP del cliente que pone el proxy del `Caddyfile`: el
+último salto de `X-Forwarded-For` (los anteriores los escribiría el cliente y no valen). Caddy manda ahí `{client_ip}`:
+la dirección desde la que le llega la conexión o, si esa es de un proxy de `trusted_proxies`, la que ese proxy diga. Así
+que:
+
+- Sin nada delante de Caddy (lo normal), es la IP real del aparato.
+- Con otro proxy o túnel delante (Nginx Proxy Manager, Traefik, un túnel de Cloudflare…), Caddy ve la de ese proxy,
+  que es de casa: todo internet parecería «casa» y cabría en un mismo límite. Pon su dirección en `trusted_proxies` del
+  `Caddyfile`, con `trusted_proxies_strict` (hay un ejemplo comentado), y que ese proxy no acepte http desde internet.
+- Con Docker Desktop (Mac, Windows) todas las conexiones llegan desde la pasarela de Docker y no hay IP real que
+  recuperar: para abrirlo a internet, usa Docker en Linux.
+- No publiques el puerto de este servicio (8080) sin Caddy: entonces el cliente podría inventarse la IP.
+
+Este servicio no puede distinguir por sí solo un proxy mal puesto de una casa con todo en red privada, así que no avisa:
+revísalo al montar el acceso desde fuera.
 
 ## Errores
 
@@ -25,7 +47,7 @@ Siempre `{"error": "<código>"}`:
 | 403 | `solo_en_casa`, `solo_administradores`, `solo_quien_la_programo` | administración por http desde fuera de casa; administración con un usuario que no es admin de Dispatcharr; borrar una grabación de otro |
 | 404 | `no_existe`, `no_lo_estas_viendo`, `tele_no_conectada`, `no_encontrado` | según la ruta |
 | 409 | `ocupado`, `origen_no_valido`, `no_esta_grabando`, `demasiadas_programadas`, `otro_canal`, `organizador_apagado`, `recien_ordenado`, `vista_previa_caducada`, `nada_que_deshacer` | según la ruta |
-| 429 | `demasiados_intentos` | límite de intentos |
+| 429 | `demasiados_intentos`, `demasiadas_conexiones` | límite de intentos; demasiadas peticiones a la vez desde una IP |
 | 500 | `no_se_pudo_guardar` | no se pudo escribir en la carpeta de estado |
 | 502 | `dispatcharr_no_disponible` | Dispatcharr caído o con una respuesta rara |
 | 503 | `no_configurado`, `sin_sitio`, `sin_carpeta` | sin clave de API; sin plazas o disco para el diferido; carpeta de estado sin escribir |

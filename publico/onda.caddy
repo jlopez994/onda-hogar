@@ -2,7 +2,12 @@
 # resto de su API no salen a internet.
 {$ONDA_DOMINIO} {
 	handle /onda/v1/* {
-		reverse_proxy onda-home:8080
+		request_body {
+			max_size 512KB
+		}
+		reverse_proxy onda-home:8080 {
+			header_up X-Forwarded-For {client_ip}
+		}
 	}
 	# /live/…m3u8 redirige a /proxy/hls/<token>/; los logos son los stream_icon de player_api.php (Dispatcharr 0.34.1).
 	@xtream {
