@@ -138,10 +138,10 @@ def _iso(ts: float) -> str:
 
 
 def next_night(now: float, hour: int, done: str) -> float:
-    """Cuándo toca la próxima noche, como la ve due(): a su hora, salvo que hoy (UTC) ya se hiciera o ya pasara la hora."""
+    """Cuándo toca la próxima noche, como la ve due(): hoy (UTC) a su hora, o ya si pasó sin hacerse; si no, mañana."""
     at = datetime.fromtimestamp(now, timezone.utc)
     today = at.replace(hour=hour, minute=0, second=0, microsecond=0)
-    if at.hour <= hour and done != at.date().isoformat():
+    if done != at.date().isoformat():
         return today.timestamp()
     return (today + timedelta(days=1)).timestamp()
 
@@ -611,7 +611,8 @@ class Organizer:
 
     def due(self) -> bool:
         now = datetime.fromtimestamp(self._clock(), timezone.utc)
-        return now.hour == self.hour and self.state["noche"] != now.date().isoformat()
+        # `>=`: si a su hora el servidor estaba apagado, la noche se hace al volver ese mismo día.
+        return now.hour >= self.hour and self.state["noche"] != now.date().isoformat()
 
     def loop(self, poll: float = POLL) -> None:
         saved, failing = self._clock(), False
