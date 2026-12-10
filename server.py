@@ -1510,7 +1510,7 @@ class Handler(BaseHTTPRequestHandler):
     def _route(self, method: str) -> None:
         key = rate_key(self._client_ip())
         if not self.server.enter(key):
-            log.warning("demasiadas conexiones a la vez desde %s", key)
+            log.info("demasiadas conexiones a la vez desde %s", key)
             self.close_connection = True
             return self._send(429, {"error": "demasiadas_conexiones"}, [("Retry-After", "5")])
         try:
@@ -1569,7 +1569,8 @@ class Handler(BaseHTTPRequestHandler):
             # Lo pone el proxy de delante (Caddyfile): por https o desde casa, nunca por internet sin cifrar.
             secure = self.headers.get("X-Forwarded-Proto", "").split(",")[-1].strip().lower() == "https" \
                 or admin.home(self._client_ip())
-            args, gate = (srv.cfg, srv.limiter, None), srv.organizer_limiter
+            # Por http desde fuera el 403 sale sin gastar cupo ni mirar contraseñas.
+            args, gate = (srv.cfg, srv.limiter, None), (srv.organizer_limiter if secure else None)
             if path == PATH_ADMIN_LOGIN:
                 self._answer("admin_login", lambda ip, raw: admin_login(*args, ip, raw, secure, srv.admin), gate=gate)
             elif path == PATH_ADMIN_ORGANIZER:
@@ -1636,9 +1637,9 @@ class Handler(BaseHTTPRequestHandler):
         ip = self._client_ip()
         if gate is not None and not gate.allow(ip):
             log.info("%s ip=%s user=- device=\"-\" result=rate_limited", name, ip)
-            # Uno pequeño se lee para que el 429 llegue (cerrar con datos sin leer manda un RST); uno grande, no.
+            # Se lee si cabe en la ruta, para que el 429 llegue (cerrar con datos sin leer manda un RST); si no, no.
             length = self.headers.get("Content-Length", "")
-            if length.isascii() and length.isdigit() and int(length) <= MAX_BODY:
+            if length.isascii() and length.isdigit() and int(length) <= limit:
                 self.rfile.read(int(length))
             self.close_connection = True
             return self._send(429, {"error": "demasiados_intentos"}, [("Retry-After", str(int(cfg.rate_window)))])

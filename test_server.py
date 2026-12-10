@@ -941,9 +941,10 @@ class OndaTest(unittest.TestCase):
         tele = {"username": "alice", "password": XC_USERS["alice"], "device": "lg-salon", "kind": "lg", "state": {"channel": 7, "stats": {"via": "ts"}}, "wait": True}
         held = threading.Thread(target=lambda: self.call("POST", s.PATH_REMOTE_TV, tele, {"X-Forwarded-For": "5.5.5.5"}))
         held.start()
-        time.sleep(0.3)  # la tele espera órdenes: ocupa la única plaza de su IP
-        with self.assertLogs("onda-home", "WARNING"):
-            status, body, hdrs = self.call("GET", s.PATH_HEALTH, headers={"X-Forwarded-For": "5.5.5.5"})
+        deadline = time.monotonic() + 3
+        while "5.5.5.5" not in self.app._per_ip and time.monotonic() < deadline:  # la tele espera órdenes: ocupa la plaza
+            time.sleep(0.01)
+        status, body, hdrs = self.call("GET", s.PATH_HEALTH, headers={"X-Forwarded-For": "5.5.5.5"})
         self.assertEqual((status, body, hdrs["Retry-After"]), (429, {"error": "demasiadas_conexiones"}, "5"))
         self.assertEqual(self.call("GET", s.PATH_HEALTH, headers={"X-Forwarded-For": "6.6.6.6"})[0], 200)
         held.join(5)
@@ -955,7 +956,7 @@ class OndaTest(unittest.TestCase):
         self.assertEqual(self.call("POST", s.PATH_REPORT, {**cred, "summary": "x"})[0], 200)
         conn = http.client.HTTPConnection("127.0.0.1", self.app.server_address[1], timeout=2)
         conn.putrequest("POST", s.PATH_REPORT)
-        conn.putheader("Content-Length", "200000")  # el cuerpo no llega a mandarse: no se espera por él
+        conn.putheader("Content-Length", "300000")  # más que lo que admite la ruta: no se espera por él
         conn.endheaders()
         resp = conn.getresponse()
         self.assertEqual((resp.status, json.loads(resp.read())), (429, {"error": "demasiados_intentos"}))
