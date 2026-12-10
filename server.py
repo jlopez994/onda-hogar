@@ -502,6 +502,10 @@ def _my_channels(cfg: Config, username: str, others: Sequence[str] = ()) -> dict
     return {**mine, **theirs}
 
 
+# El stream que pone el plugin could_not_dispatch de Dispatcharr cuando ningún proveedor tiene conexión libre.
+FALLBACK_STREAM = "Could Not Dispatch"
+
+
 def now_info(cfg: Config, username: str, deadline: float | None = None, others: Sequence[str] = ()) -> list[dict]:
     """Canales que está viendo el usuario (o una tele del mando, `others`), con lo que sirve para depurar. Nunca la URL
     del origen (lleva credenciales).
@@ -536,6 +540,7 @@ def now_info(cfg: Config, username: str, deadline: float | None = None, others: 
             "name": d.get("channel_name") or meta.get("name"),
             "provider": profile.removesuffix(" Default") or None,
             "source": d.get("stream_name"),
+            "fallback": d.get("stream_name") == FALLBACK_STREAM,
             "source_index": streams.index(sid) + 1 if sid in streams else None,
             "source_count": len(streams) or None,
             "resolution": d.get("resolution"),
