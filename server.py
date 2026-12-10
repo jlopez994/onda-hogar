@@ -82,9 +82,9 @@ MAX_NOW_CHANNELS = 4
 # Va en rutas (diferido, grabaciones) y en el log: sin '/' ni punto inicial.
 USER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,149}")
 MAX_BODY = 4096
-# Un informe lleva el log de la app: cabe en lo que _read_body lee de todos modos.
-MAX_REPORT_BODY = 65536
-MAX_REPORT_LINES = 1000
+# Un informe lleva los últimos 15 min del log de la app: en un móvil reproduciendo, ~100 KB y ~700 líneas.
+MAX_REPORT_BODY = 262144
+MAX_REPORT_LINES = 3000
 MAX_REPORT_LINE = 2000
 MAX_PASSWORD = 256
 
@@ -1533,8 +1533,9 @@ class Handler(BaseHTTPRequestHandler):
             return b""
         if length <= 0:
             return b""
-        # Se lee aunque sobre (hasta 64 KB): cerrar con el cuerpo sin leer manda un RST y el cliente pierde el 400.
-        body = self.rfile.read(min(length, 65536))
+        # Se lee aunque sobre (hasta el límite, y al menos 64 KB): cerrar con el cuerpo sin leer manda un RST y el
+        # cliente pierde el 400.
+        body = self.rfile.read(min(length, max(limit, 65536)))
         return body if length <= limit else b""
 
     def _release(self) -> None:
