@@ -384,6 +384,8 @@ class GrabacionesTest(unittest.TestCase):
         self.assertEqual(self.call("GET", f"{seg}/seg_00001.ts")[:2], (200, SEGMENT))
         self.assertEqual(self.call("GET", f"{seg}/seg_00004.ts")[0], 404)
         self.assertEqual(self.call("GET", f"{seg}/../index.m3u8")[0], 404)
+        # Dígitos que no son ASCII: ni casan con el trozo ni rompen la petición a Dispatcharr.
+        self.assertEqual(self.call("GET", f"{seg}/{urllib.parse.quote('seg_٠٠٠٠١.ts')}")[0], 404)
         self.assertFalse(self.calls.exists())  # en curso no se trocea nada
 
     def test_reproducir_una_terminada_la_trocea_en_hls_vod(self) -> None:

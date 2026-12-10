@@ -68,10 +68,10 @@ ADMIN_PATHS = frozenset((PATH_ADMIN_LOGIN, PATH_ADMIN_ORGANIZER, PATH_ADMIN_CONF
 # La configuración del organizador con sus excepciones no cabe en MAX_BODY (la de casa son ~3 KB en TOML).
 MAX_CONFIG_BODY = 32768
 # El trozo de Dispatcharr (grabación en curso) o el del HLS rehecho de un .mkv.
-REC_SEGMENT_RE = re.compile(r"seg_\d{1,10}\.ts")
+REC_SEGMENT_RE = re.compile(r"seg_[0-9]{1,10}\.ts")
 MAX_RECORDING = 6 * 3600
 MAX_TITLE = 200
-STREAM_RE = re.compile(r"(\d{1,10})\.m3u8")
+STREAM_RE = re.compile(r"([0-9]{1,10})\.m3u8")
 # El reproductor puede repedir la URL con credenciales en cada refresco de la lista (cada ~2 s).
 GOOD_CREDENTIALS_TTL = 300.0
 # La app de la tele corre en file://: sin esto su fetch no puede leer las respuestas ni mandar JSON o DELETE.
@@ -161,32 +161,32 @@ class Config:
         return cls(
             dispatcharr_url=url.rstrip("/"),
             version=env.get("ONDA_VERSION") or cls.version,
-            port=int(env.get("PORT", cls.port)),
-            rate_max=int(env.get("RATE_MAX", cls.rate_max)),
-            rate_window=float(env.get("RATE_WINDOW", cls.rate_window)),
-            fail_delay=float(env.get("FAIL_DELAY", cls.fail_delay)),
-            upstream_timeout=float(env.get("UPSTREAM_TIMEOUT", cls.upstream_timeout)),
+            port=_int(env, "PORT", cls.port),
+            rate_max=_int(env, "RATE_MAX", cls.rate_max),
+            rate_window=_float(env, "RATE_WINDOW", cls.rate_window),
+            fail_delay=_float(env, "FAIL_DELAY", cls.fail_delay),
+            upstream_timeout=_float(env, "UPSTREAM_TIMEOUT", cls.upstream_timeout),
             api_key=env.get("DISPATCHARR_API_KEY", cls.api_key),
-            release_max=int(env.get("RELEASE_MAX", cls.release_max)),
-            now_max=int(env.get("NOW_MAX", cls.now_max)),
-            report_max=int(env.get("REPORT_MAX", cls.report_max)),
-            sources_max=int(env.get("SOURCES_MAX", cls.sources_max)),
-            source_max=int(env.get("SOURCE_MAX", cls.source_max)),
-            request_deadline=float(env.get("REQUEST_DEADLINE", cls.request_deadline)),
-            max_connections=int(env.get("MAX_CONNECTIONS", cls.max_connections)),
+            release_max=_int(env, "RELEASE_MAX", cls.release_max),
+            now_max=_int(env, "NOW_MAX", cls.now_max),
+            report_max=_int(env, "REPORT_MAX", cls.report_max),
+            sources_max=_int(env, "SOURCES_MAX", cls.sources_max),
+            source_max=_int(env, "SOURCE_MAX", cls.source_max),
+            request_deadline=_float(env, "REQUEST_DEADLINE", cls.request_deadline),
+            max_connections=_int(env, "MAX_CONNECTIONS", cls.max_connections),
             timeshift_dir=env.get("TIMESHIFT_DIR", cls.timeshift_dir),
-            timeshift_max_sessions=int(env.get("TIMESHIFT_MAX_SESSIONS", cls.timeshift_max_sessions)),
-            timeshift_idle=float(env.get("TIMESHIFT_IDLE", cls.timeshift_idle)),
-            recordings_max=int(env.get("RECORDINGS_MAX", cls.recordings_max)),
-            record_max=int(env.get("RECORD_MAX", cls.record_max)),
+            timeshift_max_sessions=_int(env, "TIMESHIFT_MAX_SESSIONS", cls.timeshift_max_sessions),
+            timeshift_idle=_float(env, "TIMESHIFT_IDLE", cls.timeshift_idle),
+            recordings_max=_int(env, "RECORDINGS_MAX", cls.recordings_max),
+            record_max=_int(env, "RECORD_MAX", cls.record_max),
             grabaciones_dir=env.get("GRABACIONES_DIR", cls.grabaciones_dir),
             timeshift_max_bytes=_gib(env, "TIMESHIFT_MAX_GB", cls.timeshift_max_bytes),
             grabaciones_max_bytes=_gib(env, "GRABACIONES_MAX_GB", cls.grabaciones_max_bytes),
-            rules_every=float(env.get("RULES_EVERY", cls.rules_every)),
-            rules_keep_hours=float(env.get("RULES_KEEP_HOURS", cls.rules_keep_hours)),
+            rules_every=_float(env, "RULES_EVERY", cls.rules_every),
+            rules_keep_hours=_float(env, "RULES_KEEP_HOURS", cls.rules_keep_hours),
             recordings_keep_days=_nonneg(env, "RECORDINGS_KEEP_DAYS", cls.recordings_keep_days),
-            remote_max=int(env.get("REMOTE_MAX", cls.remote_max)),
-            remote_wait=float(env.get("REMOTE_WAIT", cls.remote_wait)),
+            remote_max=_int(env, "REMOTE_MAX", cls.remote_max),
+            remote_wait=_float(env, "REMOTE_WAIT", cls.remote_wait),
             organizer=env.get("ORGANIZADOR", "1").strip().lower() not in ("0", "no", "false", "off"),
             organizer_dir=env.get("ORGANIZADOR_DIR", cls.organizer_dir),
             organizer_config=env.get("ORGANIZADOR_CONFIG", cls.organizer_config),
@@ -194,11 +194,22 @@ class Config:
         )
 
 
-def _nonneg(env, name: str, default: float) -> float:
+def _int(env, name: str, default: int) -> int:
     try:
-        value = float(env.get(name, default))
+        return int(env.get(name, default))
+    except ValueError:
+        raise SystemExit(f"{name} tiene que ser un número entero (es {env.get(name)!r})") from None
+
+
+def _float(env, name: str, default: float) -> float:
+    try:
+        return float(env.get(name, default))
     except ValueError:
         raise SystemExit(f"{name} tiene que ser un número (es {env.get(name)!r})") from None
+
+
+def _nonneg(env, name: str, default: float) -> float:
+    value = _float(env, name, default)
     if not value >= 0:  # también NaN
         raise SystemExit(f"{name} no puede ser negativo (es {env.get(name)!r})")
     return value
@@ -239,6 +250,7 @@ class RateLimiter:
     def __init__(self, maximum: int, window: float, clock: Callable[[], float] = time.monotonic) -> None:
         self._max, self._window, self._clock = maximum, window, clock
         self._hits: dict[str, deque[float]] = {}
+        self._swept = clock()
         self._lock = threading.Lock()
 
     def undo(self, key: str) -> None:
@@ -252,8 +264,10 @@ class RateLimiter:
         now = self._clock()
         cutoff = now - self._window
         with self._lock:
-            if len(self._hits) > 1024:
+            # Como mucho una limpieza por ventana: con muchas claves vivas, rehacer el dict en cada llamada sería O(n).
+            if len(self._hits) > 1024 and now - self._swept >= self._window:
                 self._hits = {k: q for k, q in self._hits.items() if q and q[-1] > cutoff}
+                self._swept = now
             hits = self._hits.setdefault(key, deque())
             while hits and hits[0] <= cutoff:
                 hits.popleft()
@@ -1402,6 +1416,8 @@ class Handler(BaseHTTPRequestHandler):
         except UpstreamError as e:
             log.warning("recording id=%s %s: %s", rid, name, e)
             return self._send(502, {"error": "dispatcharr_no_disponible"})
+        except UnicodeEncodeError:  # un nombre no ASCII no cabe en la URL hacia Dispatcharr
+            return self._send(404, {"error": "no_encontrado"})
         except grabaciones.Full:
             return self._send(503, {"error": "sin_sitio"})
         if data is not None:
