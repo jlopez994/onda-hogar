@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 KINDS = {"lg", "androidtv", "appletv"}
-ACTIONS = {"tune", "zap", "toggle", "play", "pause", "seek", "live", "stop", "volume", "reload", "direct", "timeshift", "source"}
+ACTIONS = {"tune", "zap", "toggle", "play", "pause", "seek", "live", "stop", "volume", "reload", "direct", "timeshift", "source", "focus", "layout"}
 # Una tele que no ha llamado en este rato está apagada o con Onda cerrada.
 ONLINE_S = 30.0
 # Una orden que la tele no recoge en este rato ya no tiene sentido («pausa» de hace un minuto).
@@ -44,6 +44,8 @@ def _int(v: object, lo: int, hi: int) -> int:
 
 
 VIAS = {"ts", "diferido", "grabacion"}
+LAYOUTS = {"pip", "split"}
+MAX_WINDOWS = 3
 RESOLUTION_RE = re.compile(r"[1-9][0-9]{1,4}x[1-9][0-9]{1,4}")
 
 
@@ -76,6 +78,19 @@ def clean_stats(raw: object) -> dict:
     }
 
 
+def clean_mosaic(raw: object) -> dict | None:
+    """Varios canales a la vez en la tele: cuántas ventanas, cuál tiene el foco y cómo se ven. Sin mosaico, o con algo que
+    no vale, None: es solo para enseñarlo y no puede dejar a la tele fuera del mando."""
+    if not isinstance(raw, dict):
+        return None
+    windows, focus, layout = raw.get("windows"), raw.get("focus"), raw.get("layout")
+    if type(windows) is not int or not 2 <= windows <= MAX_WINDOWS or type(focus) is not int or not 0 <= focus < windows:
+        return None
+    if not isinstance(layout, str) or layout not in LAYOUTS:
+        return None
+    return {"windows": windows, "focus": focus, "layout": layout}
+
+
 def clean_state(raw: object) -> dict:
     """Lo que la tele cuenta de sí misma, recortado a lo que el móvil enseña."""
     if not isinstance(raw, dict):
@@ -93,6 +108,7 @@ def clean_state(raw: object) -> dict:
         # None: tele que no lo cuenta, y el móvil no ofrece cambiarlo.
         "direct": raw["direct"] if isinstance(raw.get("direct"), bool) else None,
         "stats": clean_stats(raw.get("stats")),
+        "mosaic": clean_mosaic(raw.get("mosaic")),
     }
 
 
@@ -104,7 +120,7 @@ def clean_order(raw: dict) -> dict:
     order: dict = {"action": action}
     if action in ("tune", "source"):  # source: el móvil ya cambió el origen de ese canal y la tele lo reabre si hace falta
         order["channel"] = _int(raw.get("channel"), 1, 99999)
-    elif action in ("zap", "volume"):
+    elif action in ("zap", "volume", "focus"):
         order["delta"] = _int(raw.get("delta"), -10, 10)
     elif action == "seek":
         order["seconds"] = _int(raw.get("seconds"), -3600, 3600)
