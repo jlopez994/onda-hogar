@@ -22,6 +22,9 @@ services:
       args:
         ONDA_VERSION: ${ONDA_VERSION:-dev}
     restart: unless-stopped
+    # Python y ffmpeg con su usuario no necesitan ninguna capacidad del kernel.
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     environment:
       DISPATCHARR_URL: http://dispatcharr:9191
       DISPATCHARR_API_KEY: ${DISPATCHARR_API_KEY:-}

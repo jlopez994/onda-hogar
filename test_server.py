@@ -4,6 +4,7 @@ python test_server.py        (o pytest test_server.py)
 """
 import dataclasses
 import io
+import http.client
 import json
 import os
 import pathlib
@@ -921,6 +922,45 @@ class OndaTest(unittest.TestCase):
             self.assertEqual(desde(f"9.9.9.{i}, 2.2.2.2"), 401)  # el primer salto lo inventa el cliente
         self.assertEqual(desde("8.8.8.8, 2.2.2.2"), 429)
         self.assertEqual(desde("8.8.8.8, 3.3.3.3"), 401)
+
+    def test_una_ipv6_cuenta_por_su_64(self) -> None:
+        def desde(xff: str) -> int:
+            return self.now("alice", "otra", headers={"X-Forwarded-For": xff})[0]
+
+        for i in range(5):
+            self.assertEqual(desde(f"2001:db8:1:2::{i + 1}"), 401)
+        self.assertEqual(desde("2001:db8:1:2:ffff::9"), 429)  # misma /64, otra dirección
+        self.assertEqual(desde("2001:db8:1:3::1"), 401)
+        self.assertEqual(s.rate_key("1.2.3.4"), "1.2.3.4")
+        self.assertEqual(s.rate_key("::ffff:1.2.3.4"), "::ffff:1.2.3.4")
+        self.assertEqual(s.rate_key("2001:db8::5|alice"), "2001:db8::/64|alice")
+        self.assertEqual(s.rate_key("raro"), "raro")
+
+    def test_conexiones_a_la_vez_por_ip(self) -> None:
+        self.start_app(dataclasses.replace(self.cfg, max_connections_per_ip=1, remote_wait=1.0))
+        tele = {"username": "alice", "password": XC_USERS["alice"], "device": "lg-salon", "kind": "lg", "state": {"channel": 7, "stats": {"via": "ts"}}, "wait": True}
+        held = threading.Thread(target=lambda: self.call("POST", s.PATH_REMOTE_TV, tele, {"X-Forwarded-For": "5.5.5.5"}))
+        held.start()
+        time.sleep(0.3)  # la tele espera órdenes: ocupa la única plaza de su IP
+        with self.assertLogs("onda-home", "WARNING"):
+            status, body, hdrs = self.call("GET", s.PATH_HEALTH, headers={"X-Forwarded-For": "5.5.5.5"})
+        self.assertEqual((status, body, hdrs["Retry-After"]), (429, {"error": "demasiadas_conexiones"}, "5"))
+        self.assertEqual(self.call("GET", s.PATH_HEALTH, headers={"X-Forwarded-For": "6.6.6.6"})[0], 200)
+        held.join(5)
+        self.assertEqual(self.call("GET", s.PATH_HEALTH, headers={"X-Forwarded-For": "5.5.5.5"})[0], 200)  # se libera
+
+    def test_el_cupo_de_la_ruta_se_mira_antes_de_leer_el_cuerpo(self) -> None:
+        self.start_app(dataclasses.replace(self.cfg, report_max=1))
+        cred = {"username": "alice", "password": XC_USERS["alice"], "device": "Pixel 8"}
+        self.assertEqual(self.call("POST", s.PATH_REPORT, {**cred, "summary": "x"})[0], 200)
+        conn = http.client.HTTPConnection("127.0.0.1", self.app.server_address[1], timeout=2)
+        conn.putrequest("POST", s.PATH_REPORT)
+        conn.putheader("Content-Length", "200000")  # el cuerpo no llega a mandarse: no se espera por él
+        conn.endheaders()
+        resp = conn.getresponse()
+        self.assertEqual((resp.status, json.loads(resp.read())), (429, {"error": "demasiados_intentos"}))
+        conn.close()
+        self.assertEqual(self.call("POST", s.PATH_REPORT, {**cred, "summary": "x"})[0], 429)  # uno pequeño sí recibe su 429
 
     def test_el_limitador_poda_las_ips_caducadas(self) -> None:
         now = [0.0]

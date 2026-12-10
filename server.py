@@ -119,6 +119,8 @@ class Config:
     # Plazo total de una petición y conexiones simultáneas: el timeout de socket es por lectura y un goteo lo alarga sin fin.
     request_deadline: float = 15.0
     max_connections: int = 64
+    # Las de una sola IP (o /64): una casa con varias teles y móviles no llega; un abuso no se lo queda todo.
+    max_connections_per_ip: int = 16
     # Diferido: una subcarpeta por sesión, y cada sesión es una conexión al proveedor.
     timeshift_dir: str = "/var/onda/timeshift"
     timeshift_max_sessions: int = 4
@@ -179,6 +181,7 @@ class Config:
             source_max=_int(env, "SOURCE_MAX", cls.source_max),
             request_deadline=_float(env, "REQUEST_DEADLINE", cls.request_deadline),
             max_connections=_int(env, "MAX_CONNECTIONS", cls.max_connections),
+            max_connections_per_ip=_int(env, "MAX_CONNECTIONS_PER_IP", cls.max_connections_per_ip),
             timeshift_dir=env.get("TIMESHIFT_DIR", cls.timeshift_dir),
             timeshift_max_sessions=_int(env, "TIMESHIFT_MAX_SESSIONS", cls.timeshift_max_sessions),
             timeshift_idle=_float(env, "TIMESHIFT_IDLE", cls.timeshift_idle),
@@ -250,8 +253,21 @@ class Rejected(Exception):
         self.status, self.error, self.extra = status, error, extra
 
 
+def rate_key(key: str) -> str:
+    """Clave de los límites: una IPv6 cuenta por su /64, que es lo que suele tener una sola casa o un solo atacante.
+    También vale con `ip|algo`."""
+    head, sep, rest = key.partition("|")
+    try:
+        addr = ipaddress.ip_address(head)
+    except ValueError:
+        return key
+    if addr.version == 6 and addr.ipv4_mapped is None:
+        head = str(ipaddress.ip_network(f"{addr}/64", strict=False))
+    return head + sep + rest
+
+
 class RateLimiter:
-    """Ventana deslizante por clave, en memoria: se pierde al reiniciar."""
+    """Ventana deslizante por clave (rate_key), en memoria: se pierde al reiniciar."""
 
     def __init__(self, maximum: int, window: float, clock: Callable[[], float] = time.monotonic) -> None:
         self._max, self._window, self._clock = maximum, window, clock
@@ -261,12 +277,14 @@ class RateLimiter:
 
     def undo(self, key: str) -> None:
         """Devuelve el último intento apuntado con allow (release solo cuenta los fallos)."""
+        key = rate_key(key)
         with self._lock:
             hits = self._hits.get(key)
             if hits:
                 hits.pop()
 
     def allow(self, key: str) -> bool:
+        key = rate_key(key)
         now = self._clock()
         cutoff = now - self._window
         with self._lock:
@@ -641,13 +659,14 @@ def _ids(raw: bytes, *keys: str) -> list[int | None]:
 
 
 def _as_user(
-    cfg: Config, limiter: RateLimiter, side_limiter: RateLimiter, ip: str, raw: bytes,
+    cfg: Config, limiter: RateLimiter, side_limiter: RateLimiter | None, ip: str, raw: bytes,
     act: Callable[[Config, str], tuple], admin: bool = True,
 ) -> tuple[int, dict, str, str, str]:
-    """Valida usuario y contraseña XC y ejecuta `act` como ese usuario: (payload, resultado) o con un status distinto de 200."""
+    """Valida usuario y contraseña XC y ejecuta `act` como ese usuario: (payload, resultado) o con un status distinto de 200.
+    `side_limiter` None: el cupo de la ruta ya se miró antes de leer el cuerpo (Handler._answer, `gate`)."""
     parsed = parse_request(raw)
     username, device = (parsed[0], parsed[2]) if parsed else ("-", "-")
-    if not side_limiter.allow(ip):
+    if side_limiter is not None and not side_limiter.allow(ip):
         return 429, {"error": "demasiados_intentos"}, "rate_limited", username, device
     if parsed is None:
         return 400, {"error": "peticion_invalida"}, "bad_request", username, device
@@ -675,7 +694,7 @@ def _as_user(
 
 
 def now(
-    cfg: Config, limiter: RateLimiter, side_limiter: RateLimiter, ip: str, raw: bytes, tv_users: Callable[[], set[str]] = set,
+    cfg: Config, limiter: RateLimiter, side_limiter: RateLimiter | None, ip: str, raw: bytes, tv_users: Callable[[], set[str]] = set,
 ) -> tuple[int, dict, str, str, str]:
     deadline = time.monotonic() + cfg.request_deadline - 1
 
@@ -810,7 +829,7 @@ def _body(raw: bytes) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _as_admin(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimiter, ip: str, raw: bytes, secure: bool,
+def _as_admin(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimiter | None, ip: str, raw: bytes, secure: bool,
               adm: "admin.Tokens | None", act: Callable[[Config, str, str, dict], tuple], login: bool = False):
     """Las rutas de administración: solo por https o desde casa, con el usuario y contraseña XC de un admin de
     Dispatcharr y, salvo al entrar, un permiso de admin/login de ese usuario y aparato. `act(cfg, usuario, aparato, cuerpo)`."""
@@ -834,7 +853,7 @@ def _as_admin(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimiter, ip:
     return _as_user(cfg, limiter, admin_limiter, ip, raw, wrapped)
 
 
-def admin_login(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimiter, ip: str, raw: bytes, secure: bool,
+def admin_login(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimiter | None, ip: str, raw: bytes, secure: bool,
                 adm: "admin.Tokens | None") -> tuple[int, dict, str, str, str]:
     """Un permiso temporal para este aparato. El `pin` de las apps de antes se ignora."""
     def act(c: Config, user: str, device: str, data: dict) -> tuple[dict, str]:
@@ -842,7 +861,7 @@ def admin_login(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimiter, i
     return _as_admin(cfg, limiter, admin_limiter, ip, raw, secure, adm, act, login=True)
 
 
-def admin_organizer(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimiter, ip: str, raw: bytes, secure: bool,
+def admin_organizer(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimiter | None, ip: str, raw: bytes, secure: bool,
                     adm: "admin.Tokens | None", org: "organizador.Organizer | None", off: str) -> tuple[int, dict, str, str, str]:
     """Estado del organizador y sus acciones: `run`, `enabled`, `preview`, `regroup`, `number_preview`, `number` y
     `number_undo` (docs/api.md)."""
@@ -878,7 +897,7 @@ def admin_organizer(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimite
     return _as_admin(cfg, limiter, admin_limiter, ip, raw, secure, adm, act)
 
 
-def admin_config(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimiter, ip: str, raw: bytes, secure: bool,
+def admin_config(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimiter | None, ip: str, raw: bytes, secure: bool,
                  adm: "admin.Tokens | None") -> tuple[int, dict, str, str, str]:
     """Lee o guarda (`config`) la configuración del organizador, con los grupos de los proveedores para elegir."""
     def act(c: Config, user: str, device: str, data: dict) -> tuple[dict, str]:
@@ -912,7 +931,7 @@ def release(cfg: Config, limiter: RateLimiter, release_limiter: RateLimiter, ip:
     return _as_user(cfg, limiter, release_limiter, ip, raw, act)
 
 
-def report(cfg: Config, limiter: RateLimiter, report_limiter: RateLimiter, ip: str, raw: bytes) -> tuple[int, dict, str, str, str]:
+def report(cfg: Config, limiter: RateLimiter, report_limiter: RateLimiter | None, ip: str, raw: bytes) -> tuple[int, dict, str, str, str]:
     """Informe de la app (resumen, último cierre y su log) al log del servicio, una línea por línea: se busca por la ref."""
     def act(c: Config, user: str) -> tuple[dict, str]:
         data = json.loads(raw)  # ya validado por parse_request
@@ -1489,6 +1508,17 @@ class Handler(BaseHTTPRequestHandler):
         self._send(status, payload, headers)
 
     def _route(self, method: str) -> None:
+        key = rate_key(self._client_ip())
+        if not self.server.enter(key):
+            log.warning("demasiadas conexiones a la vez desde %s", key)
+            self.close_connection = True
+            return self._send(429, {"error": "demasiadas_conexiones"}, [("Retry-After", "5")])
+        try:
+            self._dispatch(method)
+        finally:
+            self.server.leave(key)
+
+    def _dispatch(self, method: str) -> None:
         url = urllib.parse.urlsplit(self.path)
         path = url.path
         if method == "OPTIONS" and path.startswith("/onda/v1/"):
@@ -1504,11 +1534,10 @@ class Handler(BaseHTTPRequestHandler):
             self._release()
         elif path == PATH_NOW and method == "POST":
             srv = self.server
-            self._answer("now", lambda ip, raw: now(srv.cfg, srv.limiter, srv.now_limiter, ip, raw, srv.remote.users))
+            self._answer("now", lambda ip, raw: now(srv.cfg, srv.limiter, None, ip, raw, srv.remote.users), gate=srv.now_limiter)
         elif path == PATH_REPORT and method == "POST":
-            self._answer(
-                "report", lambda ip, raw: report(self.server.cfg, self.server.limiter, self.server.report_limiter, ip, raw), MAX_REPORT_BODY,
-            )
+            srv = self.server
+            self._answer("report", lambda ip, raw: report(srv.cfg, srv.limiter, None, ip, raw), MAX_REPORT_BODY, gate=srv.report_limiter)
         elif path == PATH_SOURCES and method == "POST":
             srv = self.server
             self._answer("sources", lambda ip, raw: sources(srv.cfg, srv.limiter, srv.sources_limiter, ip, raw, srv.remote.users, srv.extension.measured))
@@ -1540,14 +1569,14 @@ class Handler(BaseHTTPRequestHandler):
             # Lo pone el proxy de delante (Caddyfile): por https o desde casa, nunca por internet sin cifrar.
             secure = self.headers.get("X-Forwarded-Proto", "").split(",")[-1].strip().lower() == "https" \
                 or admin.home(self._client_ip())
-            args = (srv.cfg, srv.limiter, srv.organizer_limiter)
+            args, gate = (srv.cfg, srv.limiter, None), srv.organizer_limiter
             if path == PATH_ADMIN_LOGIN:
-                self._answer("admin_login", lambda ip, raw: admin_login(*args, ip, raw, secure, srv.admin))
+                self._answer("admin_login", lambda ip, raw: admin_login(*args, ip, raw, secure, srv.admin), gate=gate)
             elif path == PATH_ADMIN_ORGANIZER:
                 self._answer("admin_organizador", lambda ip, raw: admin_organizer(
-                    *args, ip, raw, secure, srv.admin, srv.organizer, srv.organizer_off))
+                    *args, ip, raw, secure, srv.admin, srv.organizer, srv.organizer_off), gate=gate)
             else:
-                self._answer("admin_config", lambda ip, raw: admin_config(*args, ip, raw, secure, srv.admin), MAX_CONFIG_BODY)
+                self._answer("admin_config", lambda ip, raw: admin_config(*args, ip, raw, secure, srv.admin), MAX_CONFIG_BODY, gate=gate)
         elif path in REMOTE_PATHS and method == "POST":
             srv = self.server
             what = REMOTE_PATHS[path]
@@ -1600,10 +1629,19 @@ class Handler(BaseHTTPRequestHandler):
         self._answer("release", lambda ip, raw: release(self.server.cfg, self.server.limiter, self.server.release_limiter, ip, raw))
 
     def _answer(self, name: str, decide: Callable[[str, bytes], tuple[int, dict, str, str, str]], limit: int = MAX_BODY,
-                log_ok: bool = True) -> None:
+                log_ok: bool = True, gate: RateLimiter | None = None) -> None:
+        """`gate`: el cupo de la ruta, mirado antes de leer el cuerpo (entonces `decide` no lo vuelve a mirar)."""
         started = time.monotonic()
         cfg = self.server.cfg
         ip = self._client_ip()
+        if gate is not None and not gate.allow(ip):
+            log.info("%s ip=%s user=- device=\"-\" result=rate_limited", name, ip)
+            # Uno pequeño se lee para que el 429 llegue (cerrar con datos sin leer manda un RST); uno grande, no.
+            length = self.headers.get("Content-Length", "")
+            if length.isascii() and length.isdigit() and int(length) <= MAX_BODY:
+                self.rfile.read(int(length))
+            self.close_connection = True
+            return self._send(429, {"error": "demasiados_intentos"}, [("Retry-After", str(int(cfg.rate_window)))])
         try:
             status, payload, result, username, device = decide(ip, self._read_body(limit))
         except Exception as e:  # noqa: BLE001 - toda petición acaba con respuesta y con su línea de log
@@ -1640,9 +1678,26 @@ class Extension:
 class Server(ThreadingHTTPServer):
     """ThreadingHTTPServer con tope de conexiones simultáneas: las que sobran se cierran sin atender."""
 
-    def __init__(self, address: tuple[str, int], handler: type[BaseHTTPRequestHandler], max_connections: int) -> None:
+    def __init__(self, address: tuple[str, int], handler: type[BaseHTTPRequestHandler], max_connections: int,
+                 max_per_ip: int = 16) -> None:
         super().__init__(address, handler)
         self._slots = threading.BoundedSemaphore(max_connections)
+        # Por IP de cliente (la de X-Forwarded-For: aquí todas las conexiones vienen del proxy), para que una sola no
+        # ocupe todas las plazas.
+        self._max_per_ip, self._per_ip, self._per_ip_lock = max_per_ip, {}, threading.Lock()
+
+    def enter(self, key: str) -> bool:
+        with self._per_ip_lock:
+            n = self._per_ip.get(key, 0)
+            if n >= self._max_per_ip:
+                return False
+            self._per_ip = {**self._per_ip, key: n + 1}
+            return True
+
+    def leave(self, key: str) -> None:
+        with self._per_ip_lock:
+            n = self._per_ip.get(key, 0) - 1
+            self._per_ip = {k: v for k, v in self._per_ip.items() if k != key} if n <= 0 else {**self._per_ip, key: n}
 
     def process_request(self, request: socket.socket, client_address: tuple) -> None:
         if not self._slots.acquire(blocking=False):
@@ -1671,7 +1726,7 @@ class Server(ThreadingHTTPServer):
 
 def make_server(cfg: Config, host: str = "0.0.0.0", limiter: RateLimiter | None = None,
                 extension: Extension | None = None) -> Server:
-    server = Server((host, cfg.port), Handler, cfg.max_connections)
+    server = Server((host, cfg.port), Handler, cfg.max_connections, cfg.max_connections_per_ip)
     server.cfg = cfg
     server.limiter = limiter or RateLimiter(cfg.rate_max, cfg.rate_window)
     server.release_limiter = RateLimiter(cfg.release_max, cfg.rate_window)

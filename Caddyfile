@@ -3,12 +3,30 @@
 	http_port 8080
 	https_port 8443
 	auto_https disable_redirects
+	# Sin write: el directo y las grabaciones son respuestas largas. read_body holgado por las subidas al panel.
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 2m
+			idle 2m
+		}
+		# Con otro proxy delante, su dirección, para que la IP del cliente sea la real (docs/api.md, «La IP del cliente»):
+		# trusted_proxies static 192.168.1.2/32
+		# trusted_proxies_strict
+	}
 }
 
 # En casa, un solo origen para las apps: la API de Onda en /onda/v1/ y todo lo demás (Xtream, web) a Dispatcharr.
 :80 {
 	handle /onda/v1/* {
-		reverse_proxy onda-home:8080
+		# El cuerpo más grande de la API es el informe de la app (256 KB).
+		request_body {
+			max_size 512KB
+		}
+		# Una sola IP, la del cliente: la de la conexión o, tras un proxy de trusted_proxies, la que él diga.
+		reverse_proxy onda-home:8080 {
+			header_up X-Forwarded-For {client_ip}
+		}
 	}
 	handle {
 		reverse_proxy {$DISPATCHARR_URL}
