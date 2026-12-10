@@ -283,9 +283,10 @@ class Muestras(Base):
         self.assertTrue(o.due())
         o.state["noche"] = "2026-12-06"
         self.assertFalse(o.due())
-        for noche in ("", "2026-12-01"):  # estado nuevo u organizador recién encendido: a su hora
-            o.state["noche"] = noche
-            self.assertFalse(o.due())
+        o.state["noche"] = "2026-12-01"  # apagado varias noches (o cada noche): también
+        self.assertTrue(o.due())
+        o.state["noche"] = ""  # estado nuevo: a su hora
+        self.assertFalse(o.due())
 
 
 # El mismo ejemplo está en los tests de las apps (Android, LG y Apple): si cambia, cambia en todas.

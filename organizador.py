@@ -147,9 +147,9 @@ def next_night(now: float, hour: int, done: str) -> float:
 
 
 def missed(at: datetime, hour: int, done: str) -> bool:
-    """La de hoy se perdió (servidor apagado a su hora) y la de ayer sí se hizo: se recupera al volver. Sin la de ayer
-    (estado nuevo, organizador recién encendido) se espera a su hora, para no ordenar en plena tarde."""
-    return at.hour > hour and done == (at.date() - timedelta(days=1)).isoformat()
+    """La de hoy se perdió (servidor apagado a su hora): se recupera al volver. Con el estado nuevo (ninguna noche aún)
+    se espera a su hora, para no ordenar en plena tarde nada más instalarlo."""
+    return at.hour > hour and bool(done) and done < at.date().isoformat()
 
 
 def can_run(last: dict | None, now: float) -> bool:
