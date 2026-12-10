@@ -288,6 +288,19 @@ class Muestras(Base):
         o.state["noche"] = ""  # estado nuevo: a su hora
         self.assertFalse(o.due())
 
+    def test_al_encenderlo_no_recupera_las_noches_de_cuando_estaba_apagado(self):
+        at = datetime(2026, 12, 6, 9, 0, tzinfo=timezone.utc).timestamp()
+        o = self.make(FakeApi([], []), clock=lambda: at)
+        o.state["noche"] = "2026-12-01"
+        o.set_enabled(False)
+        o.set_enabled(True)
+        self.assertFalse(o.due())
+        self.assertEqual(org.next_night(at, 4, o.state["noche"]), datetime(2026, 12, 7, 4, tzinfo=timezone.utc).timestamp())
+        o.state["noche"] = "2026-12-06"  # ya hecha hoy: se queda
+        o.set_enabled(False)
+        o.set_enabled(True)
+        self.assertEqual(o.state["noche"], "2026-12-06")
+
 
 # El mismo ejemplo está en los tests de las apps (Android, LG y Apple): si cambia, cambia en todas.
 # Ejemplo común: los tests de las apps leen este mismo JSON (docs/api.md).

@@ -221,12 +221,15 @@ class Organizer:
         """Apagado no escribe en Dispatcharr (ni la noche ni la subida tras un fallo) pero sigue midiendo. OSError si no
         se puede guardar, y entonces no cambia."""
         with self._lock:
-            was, self.state["encendido"] = self.state["encendido"], on
+            was, night = self.state["encendido"], self.state["noche"]
+            today = datetime.fromtimestamp(self._clock(), timezone.utc).date().isoformat()
+            # Las noches de cuando estaba apagado no se recuperan: al encenderlo espera a su hora, como recién instalado.
+            self.state = {**self.state, "encendido": on, "noche": night if was or not on or night == today else ""}
         try:
             self.save()
         except OSError:
             with self._lock:
-                self.state["encendido"] = was
+                self.state = {**self.state, "encendido": was, "noche": night}
             raise
 
     def summary(self) -> dict:
