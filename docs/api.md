@@ -132,7 +132,7 @@ Un hilo del servicio (`organizador.py`) que necesita la clave de API y su carpet
   tiempo por debajo de tiempo real (`ffmpeg_speed < 1`, pasados los primeros 20 s) o en búfer, los cambios de origen que
   no pidió nadie desde `source`, los errores, los arranques de más de 10 s y la altura y fps medidos. Cuando el canal
   cambia de origen, el nuevo pasa a ser el primero (salvo la carta, un stream propio).
-- Cada noche a `ORGANIZADOR_HORA` (UTC, 4; si a esa hora estaba apagado, al volver ese mismo día): baja un 10 % lo medido, pone a cada origen un nivel (bueno por debajo de 1
+- Cada noche a `ORGANIZADOR_HORA` (UTC, 4; si a esa hora estaba apagado y la noche anterior sí se hizo, al volver ese mismo día): baja un 10 % lo medido, pone a cada origen un nivel (bueno por debajo de 1
   fallo por hora, malo desde 3, con histéresis y al menos 30 min vistos) y reordena cada canal: favorito, nivel, y entre
   los medidos por Dispatcharr, altura, H.264 antes que HEVC y 50 fps antes que 25, alternando proveedores a igualdad. Es
   estable: lo que empata no se mueve. Los caducados salen del canal si quedan otros.

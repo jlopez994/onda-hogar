@@ -138,12 +138,18 @@ def _iso(ts: float) -> str:
 
 
 def next_night(now: float, hour: int, done: str) -> float:
-    """Cuándo toca la próxima noche, como la ve due(): hoy (UTC) a su hora, o ya si pasó sin hacerse; si no, mañana."""
+    """Cuándo toca la próxima noche, como la ve due(): hoy (UTC) a su hora, o ya si hoy se perdió; si no, mañana."""
     at = datetime.fromtimestamp(now, timezone.utc)
     today = at.replace(hour=hour, minute=0, second=0, microsecond=0)
-    if done != at.date().isoformat():
+    if at.hour <= hour and done != at.date().isoformat() or missed(at, hour, done):
         return today.timestamp()
     return (today + timedelta(days=1)).timestamp()
+
+
+def missed(at: datetime, hour: int, done: str) -> bool:
+    """La de hoy se perdió (servidor apagado a su hora) y la de ayer sí se hizo: se recupera al volver. Sin la de ayer
+    (estado nuevo, organizador recién encendido) se espera a su hora, para no ordenar en plena tarde."""
+    return at.hour > hour and done == (at.date() - timedelta(days=1)).isoformat()
 
 
 def can_run(last: dict | None, now: float) -> bool:
@@ -611,8 +617,8 @@ class Organizer:
 
     def due(self) -> bool:
         now = datetime.fromtimestamp(self._clock(), timezone.utc)
-        # `>=`: si a su hora el servidor estaba apagado, la noche se hace al volver ese mismo día.
-        return now.hour >= self.hour and self.state["noche"] != now.date().isoformat()
+        noche = self.state["noche"]
+        return now.hour == self.hour and noche != now.date().isoformat() or missed(now, self.hour, noche)
 
     def loop(self, poll: float = POLL) -> None:
         saved, failing = self._clock(), False

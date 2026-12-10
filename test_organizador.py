@@ -283,6 +283,9 @@ class Muestras(Base):
         self.assertTrue(o.due())
         o.state["noche"] = "2026-12-06"
         self.assertFalse(o.due())
+        for noche in ("", "2026-12-01"):  # estado nuevo u organizador recién encendido: a su hora
+            o.state["noche"] = noche
+            self.assertFalse(o.due())
 
 
 # El mismo ejemplo está en los tests de las apps (Android, LG y Apple): si cambia, cambia en todas.
@@ -327,6 +330,7 @@ class Mando(Base):
         self.assertEqual(org.next_night(ts(2026, 12, 7, 4, 30), 4, "2026-12-07"), tomorrow)
         self.assertEqual(org.next_night(ts(2026, 12, 7, 1), 4, "2026-12-07"), tomorrow)  # ya se ordenó a mano
         self.assertEqual(org.next_night(ts(2026, 12, 7, 5), 4, "2026-12-06"), today)  # se perdió: toca ya
+        self.assertEqual(org.next_night(ts(2026, 12, 7, 5), 4, ""), tomorrow)  # estado nuevo: a su hora
 
     def test_estado_nuevo_ida_y_vuelta(self):
         o = self.make(FakeApi([], []))

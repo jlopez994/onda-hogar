@@ -1416,7 +1416,8 @@ class Handler(BaseHTTPRequestHandler):
         except UpstreamError as e:
             log.warning("recording id=%s %s: %s", rid, name, e)
             return self._send(502, {"error": "dispatcharr_no_disponible"})
-        except UnicodeEncodeError:  # un nombre no ASCII no cabe en la URL hacia Dispatcharr
+        except UnicodeEncodeError as e:  # algo no ASCII camino de la URL de Dispatcharr: no existe
+            log.warning("recording id=%s: %s", rid, type(e).__name__)
             return self._send(404, {"error": "no_encontrado"})
         except grabaciones.Full:
             return self._send(503, {"error": "sin_sitio"})
