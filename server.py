@@ -39,6 +39,7 @@ import grabaciones
 import mando
 import organizador
 import reglas
+import reducido
 import timeshift
 
 PATH_HEALTH = "/onda/v1/health"
@@ -49,6 +50,8 @@ PATH_SOURCES = "/onda/v1/sources"
 PATH_SOURCE = "/onda/v1/source"
 PATH_SOURCE_FAVORITE = "/onda/v1/source/favorite"
 PATH_TIMESHIFT = "/onda/v1/timeshift/"
+PATH_REDUCED = "/onda/v1/reducido/"
+REDUCED_RE = re.compile(r"([0-9]{1,10})\.ts")
 PATH_RECORDINGS = "/onda/v1/recordings"
 PATH_RECORD = "/onda/v1/record"
 PATH_RECORD_DELETE = "/onda/v1/record/delete"
@@ -134,6 +137,10 @@ class Config:
     timeshift_restart_delay: float = 2.0
     # Tope de disco del diferido: al pasarlo se cierra la sesión que más ocupa.
     timeshift_max_bytes: int = 4 * 2**30
+    # Ventanas pequeñas recodificadas a la vez (reducido.py): cada una es un núcleo de CPU más o menos.
+    reduced_max: int = 2
+    # Sin leer: el reproductor de la ventana pausada deja de pedir con unos segundos guardados; más que eso, se fue.
+    reduced_write_timeout: float = 60.0
     recordings_max: int = 60
     record_max: int = 20
     # Programadas pendientes de empezar por usuario.
@@ -190,6 +197,7 @@ class Config:
             record_pending_max=_int(env, "RECORD_PENDING_MAX", cls.record_pending_max),
             grabaciones_dir=env.get("GRABACIONES_DIR", cls.grabaciones_dir),
             timeshift_max_bytes=_gib(env, "TIMESHIFT_MAX_GB", cls.timeshift_max_bytes),
+            reduced_max=_int(env, "REDUCED_MAX", cls.reduced_max),
             grabaciones_max_bytes=_gib(env, "GRABACIONES_MAX_GB", cls.grabaciones_max_bytes),
             rules_every=_float(env, "RULES_EVERY", cls.rules_every),
             rules_keep_hours=_float(env, "RULES_KEEP_HOURS", cls.rules_keep_hours),
@@ -1288,6 +1296,21 @@ def parse_timeshift(parts: list[str], query: str) -> tuple[str, str, str, int] |
     return username, password, device, int(m.group(1))
 
 
+def parse_reduced(parts: list[str]) -> tuple[str, str, int] | None:
+    """(usuario, contraseña, stream_id) de {usuario}/{contraseña}/{stream_id}.ts, o None."""
+    m = REDUCED_RE.fullmatch(parts[-1]) if len(parts) == 3 else None
+    if m is None:
+        return None
+    try:
+        username, password = (urllib.parse.unquote(x, errors="strict") for x in parts[:2])
+        password.encode()
+    except UnicodeError:
+        return None
+    if not (USER_RE.fullmatch(username) and 0 < len(password) <= MAX_PASSWORD):
+        return None
+    return username, password, int(m.group(1))
+
+
 def timeshift_open(
     cfg: Config, limiter: RateLimiter, good: GoodCredentials, sessions: "timeshift.Sessions", ip: str, parts: list[str], query: str,
 ) -> tuple[int, dict, str, str, str]:
@@ -1512,6 +1535,58 @@ class Handler(BaseHTTPRequestHandler):
             headers.append(("Retry-After", str(int(srv.cfg.rate_window))))
         self._send(status, payload, headers)
 
+    def _reduced(self, method: str, parts: list[str]) -> None:
+        """El directo de un canal en pequeño (reducido.py), mientras el cliente lo lea."""
+        if self.server.cfg.reduced_max <= 0:  # apagada: 404, como un Hogar sin ella, y la app abre el canal normal
+            return self._send(404, {"error": "no_encontrado"})
+        if method != "GET":
+            return self._send(405, {"error": "metodo_no_permitido"})
+        started = time.monotonic()
+        srv, cfg, ip = self.server, self.server.cfg, self._client_ip()
+        parsed = parse_reduced(parts)
+        if parsed is None:
+            log.info("reducido ip=%s user=- result=bad_request", ip)
+            return self._send(400, {"error": "peticion_invalida"})
+        username, password, stream_id = parsed
+        if (denied := _url_credentials(cfg, srv.limiter, srv.good, ip, username, password)) is not None:
+            status, payload, result = denied
+            log.info("reducido ip=%s user=%s canal=%d result=%s", ip, username, stream_id, result)
+            if status == 401:
+                time.sleep(max(0.0, cfg.fail_delay - (time.monotonic() - started)))
+            return self._send(status, payload, [("Retry-After", str(int(cfg.rate_window)))] if status == 429 else [])
+        if not srv.reduced.take():
+            log.info("reducido ip=%s user=%s canal=%d result=sin_sitio", ip, username, stream_id)
+            return self._send(503, {"error": "sin_sitio"})
+        agent, proc = f"onda-reducido/{secrets.token_hex(6)}", None
+        try:
+            u, p = urllib.parse.quote(username, safe=""), urllib.parse.quote(password, safe="")
+            proc = reducido.start(reducido.args(cfg.ffmpeg, f"{cfg.dispatcharr_url}/live/{u}/{p}/{stream_id}.ts", agent))
+            # El 200 solo con imagen: un canal que no abre es un error, no un directo vacío que el reproductor reintenta.
+            self._arm(cfg.timeshift_start_timeout + 5)
+            head = reducido.first(proc, cfg.timeshift_start_timeout)
+            if not head:
+                log.info("reducido ip=%s user=%s canal=%d result=sin_imagen", ip, username, stream_id)
+                return self._send(502, {"error": "dispatcharr_no_disponible"})
+            # Un directo no tiene plazo total; sí lo tiene un cliente que deja de leer.
+            self._timer.cancel()
+            self.connection.settimeout(cfg.reduced_write_timeout)
+            self.close_connection = True
+            self.send_response(200)
+            for name, value in (*CORS, ("Content-Type", "video/mp2t"), ("Cache-Control", "no-store"), ("Connection", "close")):
+                self.send_header(name, value)
+            self.end_headers()
+            log.info("reducido ip=%s user=%s canal=%d result=ok", ip, username, stream_id)
+            why = reducido.pump(proc, head, self.wfile.write)
+            log.info("reducido ip=%s user=%s canal=%d fin=%s dur=%.0fs", ip, username, stream_id, why, time.monotonic() - started)
+        except OSError as e:  # no se pudo lanzar ffmpeg, o el cliente se fue antes de las cabeceras
+            log.warning("reducido ip=%s user=%s canal=%d error=%s", ip, username, stream_id, type(e).__name__)
+        finally:
+            if proc is not None:
+                reducido.stop(proc)
+                # Como el diferido: la plaza no está libre hasta que Dispatcharr deja de contar su conexión al proveedor.
+                wait_released(cfg, [agent])
+            srv.reduced.give()
+
     def _route(self, method: str) -> None:
         key = rate_key(self._client_ip())
         if not self.server.enter(key):
@@ -1530,6 +1605,8 @@ class Handler(BaseHTTPRequestHandler):
             self._reply(204, b"", "", PREFLIGHT)
         elif path.startswith(PATH_TIMESHIFT):
             self._timeshift(method, path[len(PATH_TIMESHIFT):].split("/"), url.query)
+        elif path.startswith(PATH_REDUCED):
+            self._reduced(method, path[len(PATH_REDUCED):].split("/"))
         elif path.startswith(PATH_RECORDING):
             self._recording(method, path[len(PATH_RECORDING):].split("/"), url.query)
         elif path == PATH_HEALTH and method == "GET":
@@ -1677,7 +1754,7 @@ class Extension:
         object.__setattr__(self, "routes", MappingProxyType(dict(self.routes)))  # lo validado no cambia después
         # Fuera de /onda/v1/ no tendrían CORS, y bajo el diferido, las grabaciones o una propia nunca se alcanzarían.
         if bad := [p for p in self.routes
-                   if not p.startswith("/onda/v1/") or p.startswith((PATH_TIMESHIFT, PATH_RECORDING)) or p in OWN_PATHS]:
+                   if not p.startswith("/onda/v1/") or p.startswith((PATH_TIMESHIFT, PATH_RECORDING, PATH_REDUCED)) or p in OWN_PATHS]:
             raise ValueError(f"rutas de la extensión no válidas: {bad}")
 
 
@@ -1742,6 +1819,7 @@ def make_server(cfg: Config, host: str = "0.0.0.0", limiter: RateLimiter | None 
     server.source_limiter = RateLimiter(cfg.source_max, cfg.rate_window)
     server.good = GoodCredentials(GOOD_CREDENTIALS_TTL)
     server.sessions = timeshift.Sessions(cfg, released=lambda agents: wait_released(cfg, agents))
+    server.reduced = reducido.Slots(cfg.reduced_max)
     server.recordings_limiter = RateLimiter(cfg.recordings_max, cfg.rate_window)
     server.record_limiter = RateLimiter(cfg.record_max, cfg.rate_window)
     server.recordings = grabaciones.Cache(cfg)

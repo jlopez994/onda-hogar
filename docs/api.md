@@ -93,6 +93,13 @@ reconocer un servidor Onda Hogar (onda-web, `docs/hogar.md`).
 - `DELETE /onda/v1/timeshift/s/{token}`: cierra la sesión. Si no, caduca a los 5 min sin peticiones.
 - El disco total del diferido tiene un tope (`TIMESHIFT_MAX_GB`, 4 GiB): al pasarlo se cierra la sesión que más ocupa.
 
+### Ventana reducida (mosaico en teles que van justas)
+
+- `GET /onda/v1/reducido/{usuario}/{contraseña}/{stream_id}.ts`: el directo del canal recodificado a 540p, 25 fps y sin
+  audio, mientras el cliente lo lea. Para la ventana pequeña del mosaico en aparatos que solo la pueden decodificar por
+  software. `503 sin_sitio` si ya hay `REDUCED_MAX` (2) a la vez: cada una es un ffmpeg recodificando, en torno a un
+  núcleo. Ocupa una conexión del proveedor, como ver el canal.
+
 ### Grabaciones
 
 Son las del DVR de Dispatcharr y son de toda la casa: cualquier usuario ve, programa, reproduce, para y conserva
