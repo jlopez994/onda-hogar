@@ -42,7 +42,7 @@ class Slots:
     """Cuántas a la vez: cada una es un ffmpeg recodificando (en torno a un núcleo)."""
 
     def __init__(self, n: int) -> None:
-        # Con 0 (REDUCED_MAX=0) está apagada: siempre sin sitio.
+        # Con 0 (REDUCED_MAX=0) no se llega a pedir plaza: la ruta da 404 (server.py).
         self._sem = threading.BoundedSemaphore(n) if n > 0 else None
 
     def take(self) -> bool:
@@ -61,8 +61,10 @@ def start(cmd: list[str]) -> subprocess.Popen:
 
 def first(proc: subprocess.Popen, timeout: float) -> bytes:
     """Lo primero que saca ffmpeg; vacío si en [timeout] s no saca nada o acaba (el canal no se pudo abrir)."""
-    ready, _, _ = select.select([proc.stdout], [], [], timeout)
-    return proc.stdout.read1(CHUNK) if ready else b""
+    # poll y no select: select no admite descriptores por encima de 1024.
+    waiting = select.poll()
+    waiting.register(proc.stdout, select.POLLIN)
+    return proc.stdout.read1(CHUNK) if waiting.poll(timeout * 1000) else b""
 
 
 def pump(proc: subprocess.Popen, head: bytes, write: Callable[[bytes], object]) -> str:

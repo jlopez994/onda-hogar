@@ -1537,6 +1537,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _reduced(self, method: str, parts: list[str]) -> None:
         """El directo de un canal en pequeño (reducido.py), mientras el cliente lo lea."""
+        if self.server.cfg.reduced_max <= 0:  # apagada: 404, como un Hogar sin ella, y la app abre el canal normal
+            return self._send(404, {"error": "no_encontrado"})
         if method != "GET":
             return self._send(405, {"error": "metodo_no_permitido"})
         started = time.monotonic()
