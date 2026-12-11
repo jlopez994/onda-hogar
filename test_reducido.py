@@ -18,13 +18,15 @@ import server as s  # noqa: E402
 import test_server as ts  # noqa: E402
 
 PASSWORD = ts.XC_USERS["alice"]
-# El canal 1 manda 3 trozos y acaba; cualquier otro no para de mandar.
+# El canal 1 manda 3 trozos y acaba; el 9 no abre (acaba sin mandar nada); cualquier otro no para de mandar.
 FAKE_FFMPEG = r'''#!{python}
 import sys, time
 args = sys.argv[1:]
 with open({calls!r}, "a") as f:
     f.write("\t".join(args) + "\n")
 src = args[args.index("-i") + 1]
+if src.endswith("/9.ts"):
+    sys.exit(1)
 n = 0
 while not (src.endswith("/1.ts") and n >= 3):
     sys.stdout.buffer.write(b"G" * 188)
@@ -80,6 +82,14 @@ class ReducedTest(unittest.TestCase):
         self.assertTrue(args[args.index("-i") + 1].endswith(f"/live/alice/{PASSWORD}/1.ts"))
         self.assertIn("-an", args)
         self.assertTrue(args[args.index("-user_agent") + 1].startswith("onda-reducido/"))
+
+    def test_canal_que_no_abre_502_sin_200_vacio(self) -> None:
+        self.assertEqual(self.get(self.path("9.ts"))[0], 502)
+
+    def test_apagada_con_cero(self) -> None:
+        slots = reducido.Slots(0)
+        self.assertFalse(slots.take())
+        slots.give()
 
     def test_credenciales_malas_401(self) -> None:
         self.assertEqual(self.get(self.path("1.ts", "mala"))[0], 401)

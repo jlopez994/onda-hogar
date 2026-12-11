@@ -1555,7 +1555,16 @@ class Handler(BaseHTTPRequestHandler):
         if not srv.reduced.take():
             log.info("reducido ip=%s user=%s canal=%d result=sin_sitio", ip, username, stream_id)
             return self._send(503, {"error": "sin_sitio"})
+        agent, proc = f"onda-reducido/{secrets.token_hex(6)}", None
         try:
+            u, p = urllib.parse.quote(username, safe=""), urllib.parse.quote(password, safe="")
+            proc = reducido.start(reducido.args(cfg.ffmpeg, f"{cfg.dispatcharr_url}/live/{u}/{p}/{stream_id}.ts", agent))
+            # El 200 solo con imagen: un canal que no abre es un error, no un directo vacío que el reproductor reintenta.
+            self._arm(cfg.timeshift_start_timeout + 5)
+            head = reducido.first(proc, cfg.timeshift_start_timeout)
+            if not head:
+                log.info("reducido ip=%s user=%s canal=%d result=sin_imagen", ip, username, stream_id)
+                return self._send(502, {"error": "dispatcharr_no_disponible"})
             # Un directo no tiene plazo total; sí lo tiene un cliente que deja de leer.
             self._timer.cancel()
             self.connection.settimeout(cfg.reduced_write_timeout)
@@ -1564,14 +1573,16 @@ class Handler(BaseHTTPRequestHandler):
             for name, value in (*CORS, ("Content-Type", "video/mp2t"), ("Cache-Control", "no-store"), ("Connection", "close")):
                 self.send_header(name, value)
             self.end_headers()
-            u, p = urllib.parse.quote(username, safe=""), urllib.parse.quote(password, safe="")
-            source = f"{cfg.dispatcharr_url}/live/{u}/{p}/{stream_id}.ts"
             log.info("reducido ip=%s user=%s canal=%d result=ok", ip, username, stream_id)
-            why = reducido.pump(reducido.args(cfg.ffmpeg, source, f"onda-reducido/{secrets.token_hex(6)}"), self.wfile.write)
+            why = reducido.pump(proc, head, self.wfile.write)
             log.info("reducido ip=%s user=%s canal=%d fin=%s dur=%.0fs", ip, username, stream_id, why, time.monotonic() - started)
         except OSError as e:  # no se pudo lanzar ffmpeg, o el cliente se fue antes de las cabeceras
             log.warning("reducido ip=%s user=%s canal=%d error=%s", ip, username, stream_id, type(e).__name__)
         finally:
+            if proc is not None:
+                reducido.stop(proc)
+                # Como el diferido: la plaza no está libre hasta que Dispatcharr deja de contar su conexión al proveedor.
+                wait_released(cfg, [agent])
             srv.reduced.give()
 
     def _route(self, method: str) -> None:
@@ -1741,7 +1752,7 @@ class Extension:
         object.__setattr__(self, "routes", MappingProxyType(dict(self.routes)))  # lo validado no cambia después
         # Fuera de /onda/v1/ no tendrían CORS, y bajo el diferido, las grabaciones o una propia nunca se alcanzarían.
         if bad := [p for p in self.routes
-                   if not p.startswith("/onda/v1/") or p.startswith((PATH_TIMESHIFT, PATH_RECORDING)) or p in OWN_PATHS]:
+                   if not p.startswith("/onda/v1/") or p.startswith((PATH_TIMESHIFT, PATH_RECORDING, PATH_REDUCED)) or p in OWN_PATHS]:
             raise ValueError(f"rutas de la extensión no válidas: {bad}")
 
 

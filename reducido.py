@@ -5,6 +5,7 @@ cámara lenta. Sale tal cual de ffmpeg, sin disco ni sesiones; cuando el cliente
 """
 import logging
 import os
+import select
 import subprocess
 import threading
 from typing import Callable
@@ -41,27 +42,42 @@ class Slots:
     """Cuántas a la vez: cada una es un ffmpeg recodificando (en torno a un núcleo)."""
 
     def __init__(self, n: int) -> None:
-        self._sem = threading.BoundedSemaphore(max(1, n))
+        # Con 0 (REDUCED_MAX=0) está apagada: siempre sin sitio.
+        self._sem = threading.BoundedSemaphore(n) if n > 0 else None
 
     def take(self) -> bool:
-        return self._sem.acquire(blocking=False)
+        return self._sem is not None and self._sem.acquire(blocking=False)
 
     def give(self) -> None:
-        self._sem.release()
+        if self._sem is not None:
+            self._sem.release()
 
 
-def pump(cmd: list[str], write: Callable[[bytes], object]) -> str:
-    """Pasa la salida de ffmpeg a [write] hasta que acabe o el cliente se vaya; dice cuál de las dos."""
+def start(cmd: list[str]) -> subprocess.Popen:
     # Sin el entorno del servidor (lleva la clave de admin de Dispatcharr) ni su stderr (la URL lleva la contraseña).
-    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    return subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             env={"PATH": os.environ.get("PATH", "")})
+
+
+def first(proc: subprocess.Popen, timeout: float) -> bytes:
+    """Lo primero que saca ffmpeg; vacío si en [timeout] s no saca nada o acaba (el canal no se pudo abrir)."""
+    ready, _, _ = select.select([proc.stdout], [], [], timeout)
+    return proc.stdout.read1(CHUNK) if ready else b""
+
+
+def pump(proc: subprocess.Popen, head: bytes, write: Callable[[bytes], object]) -> str:
+    """Pasa [head] y lo que siga saliendo de ffmpeg a [write] hasta que acabe o el cliente se vaya; dice cuál de las dos."""
     try:
-        while chunk := proc.stdout.read1(CHUNK):
+        chunk = head
+        while chunk:
             write(chunk)
+            chunk = proc.stdout.read1(CHUNK)
     except OSError:  # el cliente se fue o dejó de leer más que el timeout del socket
         return "cliente"
-    finally:
-        proc.kill()
-        proc.wait()
-        proc.stdout.close()
-    return f"fin(ffmpeg={proc.returncode})"
+    return f"fin(ffmpeg={proc.poll()})"
+
+
+def stop(proc: subprocess.Popen) -> None:
+    proc.kill()
+    proc.wait()
+    proc.stdout.close()
