@@ -53,7 +53,7 @@ while True:
     n += 1
     if canal == "555.ts" and n - first >= 4:
         sys.exit(1)
-    time.sleep(0.05)
+    time.sleep(0.05 if n - first < 6 else 1)  # como el proveedor: una tanda de golpe y luego a su ritmo
 '''
 
 
@@ -151,6 +151,30 @@ class TimeshiftTest(unittest.TestCase):
             self.assertIn(want, line)
         self.assertNotIn("append_list", line)
         self.assertNotIn("EVENT", line)  # lista en vivo deslizante
+
+    def test_la_lista_espera_a_la_primera_tanda_y_dice_donde_empezar(self) -> None:
+        # Con 3 trozos de 6 la tele empezaría por el principio y luego tendría que saltar al directo.
+        body = self.playlist(self.token())[2]
+        self.assertGreaterEqual(body.count(b"#EXTINF"), 6)
+        self.assertIn(b"\n#EXT-X-SERVER-CONTROL:HOLD-BACK=16.0\n", body)
+
+    def test_una_lectura_fallida_no_da_una_lista_vacia(self) -> None:
+        token = self.token()
+        self.assertEqual(self.playlist(token)[0], 200)
+        (self.dir / token / timeshift.PLAYLIST).write_bytes(b"")  # el falso la reescribe en menos de 1 s
+        status, _, body = self.playlist(token)
+        self.assertEqual(status, 200)
+        self.assertIn(b"#EXTINF", body)
+
+    def test_una_tanda_sin_fin_no_retiene_la_lista(self) -> None:
+        with mock.patch.object(timeshift, "BURST_GAP", 60), mock.patch.object(timeshift, "BURST_MAX", 0.5):
+            token = self.token()
+            t0 = time.monotonic()
+            self.assertEqual(self.playlist(token)[0], 200)
+            self.assertLess(time.monotonic() - t0, 1.5)
+            t0 = time.monotonic()
+            self.assertEqual(self.playlist(token)[0], 200)  # ya dada, no se vuelve a esperar
+            self.assertLess(time.monotonic() - t0, timeshift.BURST_MAX)
 
     def test_con_audios_una_lista_maestra_y_cada_audio_aparte(self) -> None:
         status, hdrs, _ = self.req("GET", f"/onda/v1/timeshift/alice/{PASSWORD}/888.m3u8?device=tv&audios=1")

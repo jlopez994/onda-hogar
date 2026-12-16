@@ -15,7 +15,7 @@ import time
 import urllib.parse
 from dataclasses import dataclass, field
 
-from onda.video import pistas
+from onda.video import lista, pistas
 
 TOKEN_RE = re.compile(r"[0-9a-f]{32}")
 SEGMENT_RE = re.compile(r"[0-9]{1,10}\.ts")
@@ -24,6 +24,10 @@ PLAYLIST = "index.m3u8"
 SEGMENT_SECONDS = 2
 LIST_SIZE = 1800
 MIN_SEGMENTS = 3
+# Al abrir, el proveedor manda de golpe lo que tenía guardado (medido: 26 s de vídeo en 0,3 s). Con la lista a medias la
+# tele empezaría por su principio, lejos del directo: se espera a que pase este rato sin trozos nuevos.
+BURST_GAP = 0.6
+BURST_MAX = 2.0
 RESTARTS_MAX = 3
 RESTARTS_WINDOW = 60.0
 TICK = 0.25
@@ -66,6 +70,12 @@ class Session:
     # La lista maestra, o b"" con un solo audio. Se decide una vez: un reproductor que refresca index.m3u8 no admite que
     # cambie de una clase de lista a la otra.
     master: bytes | None = None
+    lock: threading.Lock = field(default_factory=threading.Lock)  # el de su lista: la piden varios a la vez
+    list: "lista.Playlist" = field(init=False)
+    started: bool = False  # ya se ha dado la lista una vez
+
+    def __post_init__(self) -> None:
+        self.list = lista.Playlist(lambda name: pistas.keyframes(segment(self, name) or b""), lambda name: _written(self.dir, name))
 
     @property
     def agent(self) -> str:
@@ -84,6 +94,13 @@ def _du(path: str) -> int:
     except OSError:
         pass
     return total
+
+
+def _written(path: str, name: str) -> float:
+    try:
+        return os.stat(os.path.join(path, name)).st_mtime
+    except OSError:  # ffmpeg acaba de borrarlo
+        return 0.0
 
 
 def _dispose(proc: subprocess.Popen | None, path: str, token: str) -> None:
@@ -201,21 +218,31 @@ class Sessions:
             thread.join()
 
     def playlist(self, sess: Session, wait: float) -> bytes | None:
-        """La lista en cuanto tenga MIN_SEGMENTS trozos, esperando como mucho `wait` s; None si no llegan."""
+        """La lista en cuanto tenga MIN_SEGMENTS trozos y acabe la primera tanda, esperando como mucho `wait` s; None si no llegan."""
         deadline = time.monotonic() + wait
+        enough = None  # desde cuándo hay bastantes
         while True:
-            try:
-                with open(os.path.join(sess.dir, PLAYLIST), "rb") as f:
-                    data = f.read()
-            except OSError:  # aún no hay lista
-                data = b""
-            done = data.count(b"#EXTINF") >= MIN_SEGMENTS
+            with sess.lock:  # también la lectura: una lista vieja detrás de una nueva desharía lo publicado
+                try:
+                    with open(os.path.join(sess.dir, PLAYLIST), "rb") as f:
+                        data = f.read()
+                except OSError:  # aún no hay lista
+                    data = b""
+                data, count = sess.list.serve(data, time.time())
+            if count >= MIN_SEGMENTS and enough is None:
+                enough = time.monotonic()
+            done = enough is not None and count > 0 and (sess.started or self._settled(sess) or time.monotonic() - enough > BURST_MAX)
             if not done and sess.token not in self._by_token:  # se cerró mientras se esperaba
                 return None
             if done or time.monotonic() >= deadline:
                 self.get(sess.token)  # la espera también cuenta como uso
-                return data if done else None
+                sess.started = sess.started or enough is not None
+                return data if enough is not None and count else None
             time.sleep(0.2)
+
+    @staticmethod
+    def _settled(sess: Session) -> bool:
+        return time.time() - _written(sess.dir, PLAYLIST) > BURST_GAP
 
     def master(self, sess: Session, playlist: bytes) -> bytes:
         """La lista maestra con cada audio, o b"" si el canal solo trae uno."""
