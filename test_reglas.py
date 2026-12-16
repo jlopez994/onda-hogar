@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import reglas as r  # noqa: E402
+from dispatcharr import UpstreamError  # noqa: E402
 
 NOW = datetime(2026, 11, 22, 18, 0, tzinfo=timezone.utc)
 H = timedelta(hours=1)
@@ -100,7 +101,7 @@ class Planificador(unittest.TestCase):
         auto.conserve(1)
         real = api.__call__
         weird = lambda m, p, b=None: {"results": []} if p == "/api/channels/recordings/" and m == "GET" else real(m, p, b)
-        with self.assertRaises(r.Upstream):
+        with self.assertRaises(UpstreamError):
             r.Auto(weird).run()
         self.assertEqual(auto.kept(), {1})
 
@@ -147,7 +148,7 @@ class Planificador(unittest.TestCase):
         r.Auto(api).run()
         self.assertEqual(len(api.recs), 1)
         api.settings = {"results": []}
-        with self.assertRaises(r.Upstream):
+        with self.assertRaises(UpstreamError):
             r.Auto(api).run()
         self.assertEqual(len(api.recs), 1)
 

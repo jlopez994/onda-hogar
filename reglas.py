@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable
 
 import grabaciones
+from dispatcharr import UpstreamError
 
 log = logging.getLogger("onda-home")
 
@@ -21,10 +22,6 @@ KEY = "onda_reglas"
 TEMP_MARK = "onda_temp"
 # Tras una pasada fallida (Dispatcharr arrancando) no se espera la pausa entera.
 RETRY = 60.0
-
-
-class Upstream(Exception):
-    """Dispatcharr contestó algo inesperado."""
 
 
 def _props(rec: dict) -> dict:
@@ -71,7 +68,7 @@ class Auto:
         found = self._api("GET", "/api/core/settings/")
         # Una respuesta rara no es «sin ajuste»: daría por no conservada ninguna.
         if not isinstance(found, list):
-            raise Upstream("ajustes inesperados")
+            raise UpstreamError("ajustes inesperados")
         return next((x for x in found if isinstance(x, dict) and x.get("key") == KEY), None)
 
     @staticmethod
@@ -107,7 +104,7 @@ class Auto:
         recs = self._api("GET", "/api/channels/recordings/")
         # Una respuesta rara no es «no hay ninguna»: daría por borrado todo lo conservado.
         if not isinstance(recs, list):
-            raise Upstream("grabaciones inesperadas")
+            raise UpstreamError("grabaciones inesperadas")
         return [r for r in recs if isinstance(r, dict)]
 
     def run(self) -> None:
