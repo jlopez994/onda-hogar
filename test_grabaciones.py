@@ -139,9 +139,15 @@ class FakeDvr(ts.FakeDispatcharr):
             self.server.created.append(body)
             if body["channel"] == 2 and self.server.reject_create:
                 return self._send(400, b'{"non_field_errors": ["End time must be in the future."]}', "application/json")
+            if self.server.add_lost:
+                self.server.recs[self.server.add_lost["id"]], self.server.add_lost = self.server.add_lost, None
             rid = max(self.server.recs, default=0) + 1
             rec = {"id": rid, **body}
             self.server.recs[rid] = rec
+            if self.server.lose_answer:  # creada, pero la respuesta no llega
+                if self.server.rename_lost:
+                    rec["custom_properties"]["program"]["title"] = self.server.rename_lost
+                return self._send(502, b"", "text/plain")
             self._send(201, json.dumps(rec).encode(), "application/json")
 
     def do_DELETE(self) -> None:
@@ -162,6 +168,7 @@ class GrabacionesTest(unittest.TestCase):
         self.fake.fail_stop, self.fake.paginated, self.fake.changed, self.fake.fail_change = set(), False, [], set()
         self.fake.recs, self.fake.created, self.fake.deleted = copy.deepcopy(RECS), [], []
         self.fake.segments, self.fake.reject_create, self.fake.rec_stopped = {17: 0}, False, []
+        self.fake.lose_answer, self.fake.rename_lost, self.fake.add_lost = False, None, None
         ts.serve(self.fake)
         self.tmp = tempfile.TemporaryDirectory()
         root = pathlib.Path(self.tmp.name)
@@ -402,6 +409,36 @@ class GrabacionesTest(unittest.TestCase):
         self.assertEqual(self.rec(channel=1, start=at(200), end=at(260))[0], 201)
         self.fake.recs = {**saved, **self.fake.recs}
         self.assertEqual(self.app.creators.of(18), "alice")
+
+    def test_creada_con_la_respuesta_perdida_es_de_quien_la_programo(self) -> None:
+        self.fake.lose_answer = True
+        status, body, _ = self.rec()
+        self.assertEqual((status, body["recording"]["canDelete"]), (201, True))
+        self.assertEqual(self.app.creators.of(body["recording"]["id"]), "alice")
+        self.assertEqual(len(self.fake.created), 1)
+        self.fake.rename_lost = "Otra cosa"  # la que aparece a esa hora no es la suya
+        self.assertEqual(self.rec(channel=1, start=at(200), end=at(260))[0], 502)
+        self.assertIsNone(self.app.creators.of(max(self.fake.recs)))
+        self.fake.rename_lost = None  # las dos a la vez, la ajena primero
+        ajena = {**copy.deepcopy(self.fake.recs[max(self.fake.recs)]), "id": 30, "start_time": at(300), "end_time": at(360)}
+        ajena["custom_properties"]["program"] |= {"start_time": at(300), "end_time": at(360)}
+        self.fake.add_lost = ajena
+        status, body, _ = self.rec(channel=1, start=at(300), end=at(360))
+        self.assertEqual((status, self.app.creators.of(body["recording"]["id"]), self.app.creators.of(30)), (201, "alice", None))
+
+    def test_borrar_una_que_ya_no_esta_olvida_su_creador_y_su_troceo(self) -> None:
+        rid = self.rec()[1]["recording"]["id"]
+        del self.fake.recs[rid]  # la borró la limpieza, o se perdió la respuesta de un borrado anterior
+        (self.cache / str(rid)).mkdir(parents=True)
+        self.assertEqual(self.post(s.PATH_RECORD_DELETE, id=rid)[0], 404)
+        self.assertIsNone(self.app.creators.of(rid))
+        self.assertFalse((self.cache / str(rid)).exists())
+
+    def test_un_listado_vacio_no_tira_lo_troceado(self) -> None:
+        (self.cache / "13").mkdir(parents=True)
+        self.fake.recs = {}
+        self.assertEqual(self.post(s.PATH_RECORDINGS)[1], {"recordings": []})
+        self.assertTrue((self.cache / "13").exists())
 
     def test_tope_de_programadas_por_usuario(self) -> None:
         self.start_app(dataclasses.replace(self.cfg, record_pending_max=2))

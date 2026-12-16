@@ -1064,7 +1064,8 @@ def recordings_list(cfg: Config, cache: "grabaciones.Cache", temp: Callable[[dic
     now = datetime.now(timezone.utc)
     recs = _recordings(cfg)
     out = [r for rec in recs if (r := _r(cfg, rec, names.get(rec.get("channel")), now, temp)) is not None]
-    cache.keep({rec.get("id") for rec in recs})
+    if recs:  # vacía puede ser Dispatcharr arrancando
+        cache.keep({rec.get("id") for rec in recs})
     return grabaciones.ordered(out)
 
 
@@ -1147,7 +1148,10 @@ def record(cfg: Config, limiter: RateLimiter, record_limiter: RateLimiter, ip: s
             recs = _recordings(c)
             if recs:  # una lista vacía puede ser Dispatcharr arrancando: no borra a todos los creadores
                 creators.keep(x.get("id") for x in recs)
-            same = next((x for x in recs if x.get("channel") == channel and grabaciones.program_times(x)[0] == start), None)
+
+            def scheduled(recs: list) -> dict | None:
+                return next((x for x in recs if x.get("channel") == channel and grabaciones.program_times(x)[0] == start), None)
+            same = scheduled(recs)
             if same is not None and not temp and reglas.temporary(same):
                 # Un «Grabar» sobre lo que ya grababa un aviso es querer conservarlo: deja de ser temporal.
                 auto.conserve(same["id"])
@@ -1163,7 +1167,11 @@ def record(cfg: Config, limiter: RateLimiter, record_limiter: RateLimiter, ip: s
                 except UpstreamError as e:
                     if str(e).startswith("http 400 "):
                         raise Rejected(400, "peticion_invalida") from None
-                    raise
+                    # Pudo crearla y perderse la respuesta: sin apuntarla, quien la programó no podría borrarla.
+                    # Con su mismo título: otra de esa hora puede haberla puesto Dispatcharr, y no es suya.
+                    created = scheduled([x for x in _recordings(c) if grabaciones.program_title(x) == title])
+                    if created is None:
+                        raise
                 if isinstance(created, dict) and type(created.get("id")) is int:
                     creators.add(created["id"], user)
                 else:
@@ -1189,14 +1197,17 @@ def record_delete(cfg: Config, limiter: RateLimiter, record_limiter: RateLimiter
             raise Rejected(400, "peticion_invalida")
         if creators.of(rid) != user and not _is_admin(c, user):
             raise Rejected(403, "sin_permiso")
+        gone = False
         try:
             _admin(c, "DELETE", f"/api/channels/recordings/{rid}/")
         except UpstreamError as e:
-            if str(e).startswith("http 404 "):
-                raise Rejected(404, "no_existe") from None
-            raise
+            if not str(e).startswith("http 404 "):
+                raise
+            gone = True
         cache.drop(rid)
         creators.drop(rid)
+        if gone:
+            raise Rejected(404, "no_existe")
         return {"deleted": True}, "ok"
     status, payload, result, user, device = _as_user(cfg, limiter, record_limiter, ip, raw, act)
     return status, payload, f"{result} id={rid or '-'}", user, device

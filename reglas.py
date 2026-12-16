@@ -121,8 +121,9 @@ class Auto:
 
     def _sweep(self, cur: dict | None) -> None:
         recs, now, kept = self._recordings(), datetime.now(timezone.utc), self._kept_of(cur)
-        # Lo conservado que ya se borró (desde la app o desde Dispatcharr) no se apunta para siempre.
-        if gone := kept - {r.get("id") for r in recs}:
+        # Lo conservado que ya se borró (desde la app o desde Dispatcharr) no se apunta para siempre. Una lista vacía
+        # puede ser Dispatcharr arrancando: olvidarlo ahora sería borrarlo en la siguiente pasada.
+        if recs and (gone := kept - {r.get("id") for r in recs}):
             self._put(cur, kept - gone)
         for rid in expired(recs, now, self.keep, kept, self.older):
             if self._watching(rid):
