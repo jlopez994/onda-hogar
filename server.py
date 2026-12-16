@@ -1169,8 +1169,8 @@ def record(cfg: Config, limiter: RateLimiter, record_limiter: RateLimiter, ip: s
                         raise Rejected(400, "peticion_invalida") from None
                     # Pudo crearla y perderse la respuesta: sin apuntarla, quien la programó no podría borrarla.
                     # Con su mismo título: otra de esa hora puede haberla puesto Dispatcharr, y no es suya.
-                    created = scheduled(_recordings(c))
-                    if created is None or grabaciones.program_title(created) != title:
+                    created = scheduled([x for x in _recordings(c) if grabaciones.program_title(x) == title])
+                    if created is None:
                         raise
                 if isinstance(created, dict) and type(created.get("id")) is int:
                     creators.add(created["id"], user)
