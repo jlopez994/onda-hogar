@@ -152,6 +152,11 @@ def missed(at: datetime, hour: int, done: str) -> bool:
     return at.hour > hour and bool(done) and done < at.date().isoformat()
 
 
+def _moved(channel: dict | None, old: dict) -> bool:
+    """Ese canal sigue siendo el mismo y está en el número que le puso la numeración."""
+    return channel is not None and channel.get("uuid") == old.get("uuid") and numeracion.exact(channel) == old.get("a")
+
+
 def can_run(last: dict | None, now: float) -> bool:
     return last is None or now - last["at"] >= RUN_EVERY
 
@@ -318,18 +323,25 @@ class Organizer:
                     with self._lock:
                         self.numbering = None
                     return
-                channels = {c["id"]: c for c in self._list("/api/channels/channels/")}
+                channels = {str(c["id"]): c for c in self._list("/api/channels/channels/")}
+                before = {str(m["id"]): {"uuid": channels[str(m["id"])].get("uuid"), "a": m["to"],
+                                         "numero": channels[str(m["id"])].get("channel_number")} for m in moves}
                 with self._lock:
-                    self.state["numeracion"] = {
-                        "at": self._clock(), "plantilla": numeracion.PLANTILLA.NOMBRE,
-                        "antes": {str(m["id"]): {"uuid": channels[m["id"]].get("uuid"), "a": m["to"],
-                                                 "numero": channels[m["id"]].get("channel_number")} for m in moves}}
+                    prev = self.state["numeracion"]
+                    if prev and prev.get("a_medias"):
+                        # Acabar una que falló a medias: los que ya movió conservan su número de antes de la primera.
+                        before |= {cid: {**old, "a": before.get(cid, old)["a"]} for cid, old in prev["antes"].items()
+                                   if _moved(channels.get(cid), old)}
+                    self.state["numeracion"] = {"at": self._clock(), "plantilla": numeracion.PLANTILLA.NOMBRE,
+                                                "antes": before, "a_medias": True}
                 self.save()
                 for m in moves:
                     self._api("PATCH", f"/api/channels/channels/{m['id']}/", {"channel_number": m["to"]})
                 log.info("organizador: numerados %d canales como %s", len(moves), numeracion.PLANTILLA.NOMBRE)
                 with self._lock:
+                    self.state["numeracion"] = {k: v for k, v in self.state["numeracion"].items() if k != "a_medias"}
                     self.numbering = None
+                self.save()
             except Exception as e:
                 log.error("organizador: numerar ha fallado: %s", e)
                 with self._lock:
@@ -346,8 +358,7 @@ class Organizer:
                 undo = self.state["numeracion"]
             try:
                 now = {str(c["id"]): c for c in self._list("/api/channels/channels/")}
-                back = [(cid, old) for cid, old in undo["antes"].items() if (c := now.get(cid))
-                        and c.get("uuid") == old.get("uuid") and numeracion.exact(c) == old.get("a")]
+                back = [(cid, old) for cid, old in undo["antes"].items() if _moved(now.get(cid), old)]
                 for cid, old in back:
                     self._api("PATCH", f"/api/channels/channels/{cid}/", {"channel_number": old.get("numero")})
                 log.info("organizador: deshecha la numeración de %d canales", len(back))

@@ -123,7 +123,10 @@ class Planificador(unittest.TestCase):
         self.assertEqual(api.settings, [{"id": 19, "key": "onda_reglas", "name": "Onda: grabaciones conservadas", "value": {"keep": [1]}}])
         auto.run()
         self.assertEqual([x["id"] for x in api.recs], [1, 3])  # la otra temporal, caducada, se borra
-        api.recs = []
+        api.recs = []  # vacía puede ser Dispatcharr arrancando: no se olvida qué se conservaba
+        auto.run()
+        self.assertEqual(api.settings[0]["value"], {"keep": [1]})
+        api.recs = [rec(1, "A mano", -6, status="completed", rid=3)]
         auto.run()
         self.assertEqual(api.settings[0]["value"], {"keep": []})
 

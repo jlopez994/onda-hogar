@@ -604,6 +604,26 @@ class Numerar(Base):
             wait(self.o)
         self.assertEqual((self.o.summary()["undo"]["failed"], self.o.summary()["undo"]["channels"]), (True, 2))
 
+    def test_numerar_en_dos_intentos_se_deshace_entero(self):
+        real, api = self.o._api, self.api
+        self.o._api = lambda m, path, body=None: (_ for _ in ()).throw(OSError("caído")) if (m, path) == ("PATCH", "/api/channels/channels/2/") \
+            else real(m, path, body)
+        p = self.preview()
+        with self.assertLogs("onda-home", "ERROR"):
+            self.o.start("number", p["id"])
+            wait(self.o)
+        self.assertEqual(self.numbers()["M+ Vamos"], 11)  # el primero ya se movió
+        self.o._api = real
+        p = self.preview()
+        with self.assertLogs("onda-home", "INFO"):
+            self.o.start("number", p["id"])
+            wait(self.o)
+        self.assertEqual(self.o.summary()["undo"]["channels"], 2)
+        with self.assertLogs("onda-home", "INFO"):
+            self.o.start("number_undo")
+            wait(self.o)
+        self.assertEqual({c["name"]: c["channel_number"] for c in api.channels.values()}, {"M+ Vamos": 50.0, "Otro": 11.0, "LA 1": 1.0})
+
     def test_un_canal_fijado_con_numero_no_se_mueve(self):
         o = self.make(self.api, '[[canal]]\nnombre = "Otro"\nnumero = 11\n', clock=lambda: self.t[0])
         o.start("number_preview")
