@@ -127,7 +127,7 @@ def _live_name(cfg: Config, username: str, password: str, channel: int) -> str |
         streams = player_api(cfg, {"username": username, "password": password, "action": "get_live_streams"}, 16 * 2**20)
     except urllib.error.HTTPError as e:
         e.close()
-        raise UpstreamError(f"http {e.code} get_live_streams") from None
+        raise UpstreamError(f"http {e.code} get_live_streams", e.code) from None
     if not isinstance(streams, list):
         raise UpstreamError("canales xtream inesperados")
     return next((str(x.get("name") or "") for x in streams if isinstance(x, dict) and str(x.get("stream_id")) == str(channel)), None)

@@ -44,7 +44,7 @@ def check_credentials(cfg: Config, username: str, password: str) -> bool:
         e.close()
         if e.code in (401, 404):
             return False
-        raise UpstreamError(f"http {e.code}") from None
+        raise UpstreamError(f"http {e.code}", e.code) from None
     info = body.get("user_info") if isinstance(body, dict) else None
     return isinstance(info, dict) and str(info.get("auth")) == "1"
 
@@ -136,6 +136,6 @@ def admin_bytes(cfg: Config, path: str, limit: int = 64 * 2**20) -> bytes | None
         e.close()
         if e.code in (302, 404):
             return None
-        raise UpstreamError(f"http {e.code} {path}") from None
+        raise UpstreamError(f"http {e.code} {path}", e.code) from None
     except (OSError, http.client.HTTPException) as e:
         raise UpstreamError(type(e).__name__) from None
