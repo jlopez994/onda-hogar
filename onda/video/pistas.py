@@ -1,4 +1,4 @@
-"""Los audios de un HLS por separado: la lista maestra y cada audio, sacado de los trozos que ya hay.
+"""Lo que se lee de los trozos de un HLS: sus audios por separado (la lista maestra y cada audio) y sus fotogramas clave.
 
 Los trozos llevan todos los audios mezclados y un reproductor solo saca uno. Aquí no se graba ni se recodifica nada:
 al servir un trozo se dejan solo los paquetes del audio pedido, con sus marcas de tiempo, así que los trozos, los saltos y
@@ -6,6 +6,7 @@ la ventana son los mismos que los del vídeo.
 
 shortcut: espera los trozos que escribe ffmpeg (paquetes de 188 bytes, un programa); con otros no hay audios que elegir.
 """
+import hashlib
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -18,6 +19,7 @@ NAMES = {
     "eng": ("en", "English"), "fra": ("fr", "Français"), "fre": ("fr", "Français"), "deu": ("de", "Deutsch"), "ger": ("de", "Deutsch"),
     "ita": ("it", "Italiano"), "por": ("pt", "Português"), "qaa": ("qaa", "Versión original"),
 }
+VIDEO_TYPES = frozenset((0x01, 0x02, 0x10, 0x1B, 0x24))
 AUDIO_TYPES = frozenset((0x03, 0x04, 0x0F, 0x11, 0x81, 0x82, 0x87))
 # En un tipo privado (0x06) el códec va en un descriptor: AC-3, E-AC-3, DTS y AAC de DVB, o el de registro.
 DVB_AUDIO = frozenset((0x6A, 0x7A, 0x7B, 0x7C))
@@ -98,6 +100,30 @@ def _audios(entries: list[bytes]) -> list[Audio]:
 def audios(ts: bytes) -> list[Audio]:
     """Los audios que declara un trozo, en su orden: el primero es el que suena sin elegir."""
     return _audios(_entries(_program(ts)[1]))
+
+
+def keyframes(ts: bytes) -> tuple[bytes, ...]:
+    """La huella de cada fotograma clave del vídeo, sin sus marcas de tiempo: la misma imagen enviada dos veces la repite."""
+    video = next((_pid(e) for e in _entries(_program(ts)[1]) if e[0] in VIDEO_TYPES), None)
+    if video is None:
+        return ()
+    out: list[bytes] = []
+    frame = None
+    for i in range(0, len(ts), PACKET):
+        if (ts[i + 1] & 0x1F) << 8 | ts[i + 2] != video:
+            continue
+        flags = ts[i + 3]
+        at = i + 5 + ts[i + 4] if flags & 0x20 else i + 4
+        if ts[i + 1] & 0x40:  # empieza un fotograma
+            if frame:
+                out.append(frame.digest())
+            frame = hashlib.md5(usedforsecurity=False) if flags & 0x20 and ts[i + 4] and ts[i + 5] & 0x40 else None
+            at += 9 + ts[at + 8] if at + 8 < i + PACKET else 0
+        if frame and flags & 0x10:
+            frame.update(ts[at:i + PACKET])
+    if frame:
+        out.append(frame.digest())
+    return tuple(out)
 
 
 def _crc(data: bytes) -> bytes:
