@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Onda Hogar: la API /onda/v1/ de las apps de Onda junto a un Dispatcharr. Rutas y respuestas: docs/api.md.
 
-Aquí solo está lo HTTP: qué ruta va a qué, plazos y cabeceras. Cada tema de la API es un módulo (directo, fuentes, grabar,
-panel, informe, remoto) sobre dos comunes: acceso (credenciales y límites) y dispatcharr (la única puerta a él).
+Aquí solo está lo HTTP: qué ruta va a qué, plazos y cabeceras. Cada tema de la API es un módulo de onda/api, sobre
+onda/comun (credenciales, límites y la única puerta a Dispatcharr), onda/video y onda/canales.
 
 Solo stdlib. Valida contra player_api.php de Dispatcharr (xc_get_user): usuario inexistente -> 404,
 contraseña mala o sin xc_password -> 401, bien -> 200 con user_info.auth == 1.
@@ -26,23 +26,19 @@ from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import MappingProxyType
 
-import admin
-import creadores
-import grabaciones
-import mando
-import organizador
-import reducido
-import reglas
-import timeshift
-from acceso import GOOD_CREDENTIALS_TTL, GoodCredentials, RateLimiter, STREAM_RE, parse_reduced, as_user, rate_key, url_credentials
-from ajustes import Config
-from directo import PATH_TIMESHIFT, now, release, timeshift_open, wait_released
-from dispatcharr import UpstreamError, admin_bytes, admin_call, num
-from fuentes import favorites_of, source, source_favorite, sources
-from grabar import PATH_RECORDING, REC_SEGMENT_RE, hls_list, record, record_delete, record_keep, record_stop, recording_open, recordings
-from informe import report
-from panel import admin_config, admin_login, admin_organizer
-from remoto import remote
+from onda.api import mando
+from onda.api.directo import PATH_TIMESHIFT, now, release, timeshift_open, wait_released
+from onda.api.fuentes import favorites_of, source, source_favorite, sources
+from onda.api.grabar import PATH_RECORDING, REC_SEGMENT_RE, hls_list, record, record_delete, record_keep, record_stop, recording_open, recordings
+from onda.api.informe import report
+from onda.api.panel import admin_config, admin_login, admin_organizer
+from onda.api.remoto import remote
+from onda.canales import organizador
+from onda.comun import admin
+from onda.comun.acceso import GOOD_CREDENTIALS_TTL, GoodCredentials, RateLimiter, STREAM_RE, parse_reduced, as_user, rate_key, url_credentials
+from onda.comun.ajustes import Config
+from onda.comun.dispatcharr import UpstreamError, admin_bytes, admin_call, num
+from onda.video import creadores, grabaciones, reducido, reglas, timeshift
 
 # Los nombres con los que una capa propia hecha para versiones de antes los importa (docs/api.md, «Ampliarlo»).
 _admin, _as_user, _num = admin_call, as_user, num

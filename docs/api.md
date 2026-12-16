@@ -166,7 +166,7 @@ Dispatcharr.
 
 ## Organizador
 
-Un hilo del servicio (`organizador.py`) que necesita la clave de API y su carpeta escribible
+Un hilo del servicio (`onda/canales/organizador.py`) que necesita la clave de API y su carpeta escribible
 (`ORGANIZADOR_DIR`, `/var/onda/organizador`); `ORGANIZADOR=0` lo apaga del todo.
 
 - Cada 15 s lee `/proxy/ts/status` y apunta por origen, en `estado.json` y sin nada de quién lo ve, el tiempo visto, el
@@ -256,7 +256,7 @@ sin orígenes e iconos suyos sin usar), o `failed`. `next`, la próxima noche (`
   de la vista previa (cambió la lista o la configuración), no hace nada y deja la nueva en `preview` con otro `id`: la
   app la enseña otra vez.
 - **Numerar como Movistar Plus+**, también en dos pasos. `{"action":"number_preview"}` calcula, sin escribir nada, qué
-  números cambiarían para dejar los canales con el dial de Movistar Plus+ (`plantilla_movistar.py`, que saca
+  números cambiarían para dejar los canales con el dial de Movistar Plus+ (`onda/canales/plantilla_movistar.py`, que saca
   `tools/movistar.py` de su web; `date` es de cuándo). Queda en `numbering` del estado: `matched`, cuántos canales tienen
   dial, y `moves`, cada canal que cambia de número (`from` → `to`). Con `dial: true` va a su dial; con `false` es uno que
   ocupaba un dial que se queda otro, y sube al primer número libre por encima del suyo. Un canal casa por su nombre
@@ -306,5 +306,9 @@ existe no vale.
 Una capa propia puede añadir rutas sin tocar este repo: una imagen `FROM ghcr.io/jlopez994/onda-hogar:<versión>` con sus
 módulos y un `CMD` que arranca `server.main(server.Extension(...))`. `Extension` trae `routes` (rutas POST de más bajo
 `/onda/v1/`, que no pueden ser de las de aquí; tienen el retardo del 401 y la línea de log, pero las credenciales y el límite los
-pone cada una, p. ej. con `acceso.as_user`), `setup(server)` (su estado al arrancar) y `measured`
+pone cada una, p. ej. con `onda.comun.acceso.as_user`), `setup(server)` (su estado al arrancar) y `measured`
 (ajustar las medidas de un origen antes de enseñarlas en `sources`). Sin capa, nada cambia: lo que no existe da 404.
+
+Los módulos están en el paquete `onda`: `api/` (un tema de la API cada uno), `canales/` (organizador, numeración y
+orígenes), `video/` (diferido, grabaciones y ventana reducida) y `comun/` (ajustes, credenciales y Dispatcharr). Hasta la
+1.9 estaban sueltos en `/app`: una capa que hacía `import reglas` pasa a `from onda.video import reglas`.
