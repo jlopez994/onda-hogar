@@ -306,5 +306,5 @@ existe no vale.
 Una capa propia puede añadir rutas sin tocar este repo: una imagen `FROM ghcr.io/jlopez994/onda-hogar:<versión>` con sus
 módulos y un `CMD` que arranca `server.main(server.Extension(...))`. `Extension` trae `routes` (rutas POST de más bajo
 `/onda/v1/`, que no pueden ser de las de aquí; tienen el retardo del 401 y la línea de log, pero las credenciales y el límite los
-pone cada una, p. ej. con `_as_user`), `setup(server)` (su estado al arrancar) y `measured`
+pone cada una, p. ej. con `acceso.as_user`), `setup(server)` (su estado al arrancar) y `measured`
 (ajustar las medidas de un origen antes de enseñarlas en `sources`). Sin capa, nada cambia: lo que no existe da 404.

@@ -17,6 +17,8 @@ from datetime import datetime, timedelta, timezone
 from http.server import ThreadingHTTPServer
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
+import acceso  # noqa: E402
+import dispatcharr  # noqa: E402
 import grabaciones as g  # noqa: E402
 import server as s  # noqa: E402
 import test_server as ts  # noqa: E402
@@ -206,7 +208,7 @@ class GrabacionesTest(unittest.TestCase):
     def call(self, method: str, path: str, body: object = None):
         raw = None if body is None else json.dumps(body).encode()
         req = urllib.request.Request(self.base + path, data=raw, method=method)
-        opener = urllib.request.build_opener(s._NoRedirect)
+        opener = urllib.request.build_opener(dispatcharr.NoRedirect)
         try:
             with opener.open(req, timeout=5) as r:
                 status, hdrs, data = r.status, r.headers, r.read()
@@ -393,13 +395,13 @@ class GrabacionesTest(unittest.TestCase):
 
     def test_sin_saber_quien_es_admin_la_lista_sigue(self) -> None:
         self.assertEqual(self.rec()[0], 201)
-        real = s._users
-        s._users = lambda cfg, names: (_ for _ in ()).throw(s.UpstreamError("caído"))
+        real = acceso.users
+        acceso.users = lambda cfg, names: (_ for _ in ()).throw(dispatcharr.UpstreamError("caído"))
         try:
             with self.assertLogs("onda-home", "WARNING"):
                 status, body, _ = self.post(s.PATH_RECORDINGS)
         finally:
-            s._users = real
+            acceso.users = real
         self.assertEqual((status, {r["id"] for r in body["recordings"] if r["canDelete"]}), (200, {18}))
 
     def test_una_lista_vacia_no_borra_los_creadores(self) -> None:

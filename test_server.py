@@ -21,6 +21,11 @@ from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
+import acceso  # noqa: E402
+import directo  # noqa: E402
+import dispatcharr  # noqa: E402
+import fuentes  # noqa: E402
+import informe  # noqa: E402
 import server as s  # noqa: E402
 
 XC_USERS = {"alice": "xc-alice-1234", "bob": "xc-bob-5678", "carol": "xc-carol-9999"}  # carol no ve nada
@@ -233,39 +238,39 @@ class EsperaConexionTest(unittest.TestCase):
         return {"channels": [{"channel_id": cid, "clients": [{"user_agent": ua} for ua in uas]} for cid, uas in channels]}
 
     def test_mientras_su_cliente_o_un_canal_parandose_sigan_cuenta(self):
-        self.assertTrue(s.still_held(self.status(("a", ["onda-diferido/x"])), ["onda-diferido/x"]))
+        self.assertTrue(directo.still_held(self.status(("a", ["onda-diferido/x"])), ["onda-diferido/x"]))
         # El cliente ya no sale pero el canal aún no ha parado (aunque no se le viera antes): el hueco sigue ocupado.
-        self.assertTrue(s.still_held(self.status(("a", [])), ["onda-diferido/x"]))
-        self.assertFalse(s.still_held(self.status(("b", ["otra"])), ["onda-diferido/x"]))
-        self.assertFalse(s.still_held({"channels": []}, ["onda-diferido/x"]))
+        self.assertTrue(directo.still_held(self.status(("a", [])), ["onda-diferido/x"]))
+        self.assertFalse(directo.still_held(self.status(("b", ["otra"])), ["onda-diferido/x"]))
+        self.assertFalse(directo.still_held({"channels": []}, ["onda-diferido/x"]))
 
     def test_canal_que_sigue_por_otro_no_se_espera(self):
         # Otro lo sigue viendo: el canal no parará y esperar no libera nada.
-        self.assertFalse(s.still_held(self.status(("a", ["TiviMate"])), ["onda-diferido/x"]))
+        self.assertFalse(directo.still_held(self.status(("a", ["TiviMate"])), ["onda-diferido/x"]))
 
     def test_espera_acotada(self):
         cfg = s.Config(dispatcharr_url="http://127.0.0.1:9", port=0)
         calls = []
-        with mock.patch.object(s, "_admin", side_effect=lambda *a: calls.append(a) or self.status(("a", ["onda-diferido/x"]))):
+        with mock.patch.object(directo, "admin_call", side_effect=lambda *a: calls.append(a) or self.status(("a", ["onda-diferido/x"]))):
             t0 = time.monotonic()
-            s.wait_released(cfg, ["onda-diferido/x"], timeout=0.3, poll=0.05)
+            directo.wait_released(cfg, ["onda-diferido/x"], timeout=0.3, poll=0.05)
         self.assertLess(time.monotonic() - t0, 1.0)
         self.assertGreater(len(calls), 2)
-        with mock.patch.object(s, "_admin", side_effect=s.UpstreamError("caído")):
-            s.wait_released(cfg, ["onda-diferido/x"], timeout=5)  # Dispatcharr caído: no se espera
+        with mock.patch.object(directo, "admin_call", side_effect=dispatcharr.UpstreamError("caído")):
+            directo.wait_released(cfg, ["onda-diferido/x"], timeout=5)  # Dispatcharr caído: no se espera
 
 
 class ParaleloTest(unittest.TestCase):
     def test_a_la_vez_y_en_orden(self):
         # Las dos esperan a la otra: en serie no acabarían antes del plazo de la barrera.
         gate = threading.Barrier(2, timeout=2)
-        self.assertEqual(s._parallel(lambda: (gate.wait(), "a")[1], lambda: (gate.wait(), "b")[1]), ["a", "b"])
+        self.assertEqual(dispatcharr.parallel(lambda: (gate.wait(), "a")[1], lambda: (gate.wait(), "b")[1]), ["a", "b"])
 
     def test_un_fallo_se_propaga(self):
         def boom():
-            raise s.UpstreamError("caído")
-        with self.assertRaises(s.UpstreamError):
-            s._parallel(lambda: 1, boom)
+            raise dispatcharr.UpstreamError("caído")
+        with self.assertRaises(dispatcharr.UpstreamError):
+            dispatcharr.parallel(lambda: 1, boom)
 
 
 class OndaTest(unittest.TestCase):
@@ -453,17 +458,17 @@ class OndaTest(unittest.TestCase):
         self.assertEqual(self.release("alice", XC_USERS["alice"])[0], 200)
 
     def test_numeros_raros_y_ids_de_distinto_tipo(self) -> None:
-        self.assertIsNone(s._num("nan"))
-        self.assertIsNone(s._num("inf"))
-        self.assertEqual(s._num("0"), 0.0)
+        self.assertIsNone(dispatcharr.num("nan"))
+        self.assertIsNone(dispatcharr.num("inf"))
+        self.assertEqual(dispatcharr.num("0"), 0.0)
         with mock.patch.dict(ADMIN_DETAIL["canal-a"], {"stream_id": "20", "actual_fps": "0.0"}):
             _, body, _ = self.now("alice", XC_USERS["alice"])
         la1 = {c["name"]: c for c in body["channels"]}["La 1"]
         self.assertEqual((la1["source_index"], la1["fps"]), (2, 0.0))  # id en texto contra lista de enteros; 0 fps se respeta
 
     def test_now_para_antes_del_plazo_y_devuelve_lo_que_tiene(self) -> None:
-        with mock.patch.object(s.time, "monotonic", return_value=1000.0):
-            chans = s.now_info(self.cfg, "alice", deadline=1000.0 + self.cfg.upstream_timeout - 1)
+        with mock.patch.object(directo.time, "monotonic", return_value=1000.0):
+            chans = directo.now_info(self.cfg, "alice", deadline=1000.0 + self.cfg.upstream_timeout - 1)
         self.assertEqual(chans, [])
 
     def test_now_sin_clave_de_api_es_503(self) -> None:
@@ -544,7 +549,7 @@ class OndaTest(unittest.TestCase):
         self.assertEqual(self.favorite("alice", XC_USERS["alice"], 30)[:2], (502, {"error": "dispatcharr_no_disponible"}))
 
     def test_favorito_que_no_se_puede_guardar_devuelve_el_canal_a_su_orden(self) -> None:
-        with mock.patch.object(s, "_put_favorites", side_effect=s.UpstreamError("caído")):
+        with mock.patch.object(fuentes, "_put_favorites", side_effect=dispatcharr.UpstreamError("caído")):
             self.assertEqual(self.favorite("alice", XC_USERS["alice"], 30)[:2], (502, {"error": "dispatcharr_no_disponible"}))
         self.assertEqual(self.fake.patched, [("/api/channels/channels/1/", {"streams": [30, 10, 20]}),
                                              ("/api/channels/channels/1/", {"streams": [10, 20, 30]})])
@@ -553,12 +558,12 @@ class OndaTest(unittest.TestCase):
         self.assertEqual(self.favorite("alice", XC_USERS["alice"], 30)[0], 502)
         self.assertEqual(self.fake.patched, [])
 
-    def test_favorito_primero_deja_la_carta_y_rechaza_un_orden_raro(self) -> None:
-        self.assertEqual(s.favorite_first([10, 20, 30, 99], 30), [30, 10, 20, 99])
-        self.assertIsNone(s.favorite_first([30, 10], 30))
-        self.assertIsNone(s.favorite_first([10, 20], 7))
-        with self.assertRaises(s.UpstreamError):
-            s.favorite_first([10, "20"], 10)
+    def test_favorito_con_un_orden_raro_del_canal_no_lo_toca(self) -> None:
+        real = fuentes.admin_call
+        raro = lambda c, m, p, b=None: {"streams": [10, "20"]} if (m, p) == ("GET", "/api/channels/channels/1/") else real(c, m, p, b)
+        with mock.patch.object(fuentes, "admin_call", side_effect=raro):
+            self.assertEqual(self.favorite("alice", XC_USERS["alice"], 30)[:2], (502, {"error": "dispatcharr_no_disponible"}))
+        self.assertEqual(self.fake.patched, [])
 
     def test_sources_de_un_canal_que_no_ve_es_404(self) -> None:
         for user, channel in (("carol", 1), ("bob", 2), ("alice", 999)):
@@ -859,13 +864,13 @@ class OndaTest(unittest.TestCase):
         self.assertNotIn("secreto-del-log", "\n".join(logs.output))
 
     def test_report_quita_caracteres_de_control_y_limita_las_lineas(self) -> None:
-        log = "\n".join(f"\x1b[31mlinea {i}\r" for i in range(s.MAX_REPORT_LINES + 500))
+        log = "\n".join(f"\x1b[31mlinea {i}\r" for i in range(informe.MAX_REPORT_LINES + 500))
         with self.assertLogs("onda-home", level="INFO") as logs:
             status, _, _ = self.report("alice", XC_USERS["alice"], log=log, crash=["no es texto"])
         self.assertEqual(status, 200)
         lines = [l for l in logs.output if " log| " in l]
-        self.assertEqual(len(lines), s.MAX_REPORT_LINES)
-        self.assertTrue(lines[-1].endswith(f"[31mlinea {s.MAX_REPORT_LINES + 499}"))  # se queda con el final: lo último antes del fallo
+        self.assertEqual(len(lines), informe.MAX_REPORT_LINES)
+        self.assertTrue(lines[-1].endswith(f"[31mlinea {informe.MAX_REPORT_LINES + 499}"))  # se queda con el final: lo último antes del fallo
         self.assertFalse(any("\x1b" in l or "\r" in l for l in logs.output))
         self.assertFalse(any(" crash| " in l for l in logs.output))
 
@@ -933,10 +938,10 @@ class OndaTest(unittest.TestCase):
             self.assertEqual(desde(f"2001:db8:1:2::{i + 1}"), 401)
         self.assertEqual(desde("2001:db8:1:2:ffff::9"), 429)  # misma /64, otra dirección
         self.assertEqual(desde("2001:db8:1:3::1"), 401)
-        self.assertEqual(s.rate_key("1.2.3.4"), "1.2.3.4")
-        self.assertEqual(s.rate_key("::ffff:1.2.3.4"), "::ffff:1.2.3.4")
-        self.assertEqual(s.rate_key("2001:db8::5|alice"), "2001:db8::/64|alice")
-        self.assertEqual(s.rate_key("raro"), "raro")
+        self.assertEqual(acceso.rate_key("1.2.3.4"), "1.2.3.4")
+        self.assertEqual(acceso.rate_key("::ffff:1.2.3.4"), "::ffff:1.2.3.4")
+        self.assertEqual(acceso.rate_key("2001:db8::5|alice"), "2001:db8::/64|alice")
+        self.assertEqual(acceso.rate_key("raro"), "raro")
 
     def test_conexiones_a_la_vez_por_ip(self) -> None:
         self.start_app(dataclasses.replace(self.cfg, max_connections_per_ip=1, remote_wait=1.0))
@@ -1069,7 +1074,7 @@ class OndaTest(unittest.TestCase):
 
     def test_un_fallo_inesperado_es_500_con_su_linea_de_log(self) -> None:
         with self.assertLogs("onda-home", level="INFO") as cm:
-            with mock.patch.object(s, "now_info", side_effect=RuntimeError("boom")):
+            with mock.patch.object(directo, "now_info", side_effect=RuntimeError("boom")):
                 self.assertEqual(self.now("alice", XC_USERS["alice"])[:2], (500, {"error": "error_interno"}))
         lines = [r.getMessage() for r in cm.records]
         self.assertTrue(lines[0].endswith("result=internal_error(RuntimeError)"), lines[0])
@@ -1123,32 +1128,32 @@ class OndaTest(unittest.TestCase):
         self.assertEqual(self.call("GET", s.PATH_HEALTH)[1]["version"], "1.2.3")
 
     def test_la_version_sale_de_onda_version(self) -> None:
-        with mock.patch.dict(s.os.environ, {"ONDA_VERSION": "1.0.0"}):
+        with mock.patch.dict(os.environ, {"ONDA_VERSION": "1.0.0"}):
             self.assertEqual(s.Config.from_env().version, "1.0.0")
-        with mock.patch.dict(s.os.environ, {"ONDA_VERSION": ""}):
+        with mock.patch.dict(os.environ, {"ONDA_VERSION": ""}):
             self.assertEqual(s.Config.from_env().version, "dev")
 
     def test_topes_de_disco_en_gib_y_dias_de_grabaciones(self) -> None:
         cfg = s.Config.from_env()
         self.assertEqual((cfg.timeshift_max_bytes, cfg.recordings_keep_days), (4 * 2**30, 0.0))
         env = {"TIMESHIFT_MAX_GB": "1.5", "GRABACIONES_MAX_GB": "20", "RECORDINGS_KEEP_DAYS": "30"}
-        with mock.patch.dict(s.os.environ, env):
+        with mock.patch.dict(os.environ, env):
             cfg = s.Config.from_env()
         self.assertEqual((cfg.timeshift_max_bytes, cfg.grabaciones_max_bytes, cfg.recordings_keep_days),
                          (int(1.5 * 2**30), 20 * 2**30, 30.0))
         for bad in ({"TIMESHIFT_MAX_GB": "0"}, {"GRABACIONES_MAX_GB": "x"}, {"RECORDINGS_KEEP_DAYS": "-1"}, {"RECORDINGS_KEEP_DAYS": "nan"}):
-            with self.subTest(env=bad), mock.patch.dict(s.os.environ, bad), self.assertRaises(SystemExit):
+            with self.subTest(env=bad), mock.patch.dict(os.environ, bad), self.assertRaises(SystemExit):
                 s.Config.from_env()
 
     def test_un_numero_mal_puesto_sale_con_un_mensaje_claro(self) -> None:
         for bad in ({"PORT": "80a"}, {"RATE_WINDOW": "un minuto"}, {"MAX_CONNECTIONS": "1.5"}):
-            with self.subTest(env=bad), mock.patch.dict(s.os.environ, bad), self.assertRaises(SystemExit) as e:
+            with self.subTest(env=bad), mock.patch.dict(os.environ, bad), self.assertRaises(SystemExit) as e:
                 s.Config.from_env()
             self.assertIn(next(iter(bad)), str(e.exception.code))
 
     def test_dispatcharr_url_solo_http(self) -> None:
         for url in ("file:///etc/passwd", "ftp://x", "dispatcharr:9191"):
-            with self.subTest(url=url), mock.patch.dict(s.os.environ, {"DISPATCHARR_URL": url}):
+            with self.subTest(url=url), mock.patch.dict(os.environ, {"DISPATCHARR_URL": url}):
                 with self.assertRaises(SystemExit):
                     s.Config.from_env()
 
