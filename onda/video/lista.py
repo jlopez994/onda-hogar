@@ -60,6 +60,7 @@ class Playlist:
 
     def __init__(self, keys: Callable[[str], tuple[bytes, ...]], arrived: Callable[[str], float]) -> None:
         self._keys, self._arrived = keys, arrived
+        self._waiting: dict[str, tuple[bytes, ...]] = {}  # las huellas de los que aún no se han decidido
         self._decided: dict[str, Published | None] = {}  # None: repetido, no se publica
         self._seen: deque[tuple[bytes, ...]] = deque(maxlen=LOOKBACK)
         self._last = Published(-1, 0, False)
@@ -76,7 +77,7 @@ class Playlist:
         return any(k in seen for seen in self._seen for k in keys)
 
     def _decide(self, pending: list[Segment], now: float) -> None:
-        keys = {s.name: self._keys(s.name) for s in pending}
+        keys = self._waiting = {s.name: self._waiting[s.name] if s.name in self._waiting else self._keys(s.name) for s in pending}
         while pending:
             if not self._repeated(keys[pending[0].name]):
                 s = pending.pop(0)

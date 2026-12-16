@@ -85,6 +85,14 @@ class ListaTest(unittest.TestCase):
             self.assertGreaterEqual(len(names(c.serve(now))), min(now // 2, 19) - 1)
         self.assertEqual(len(names(c.serve(60))), 20)
 
+    def test_cada_trozo_se_lee_una_vez_aunque_espere(self) -> None:
+        c = Case(("a", 0), ("b", 2), ("ca", 4), ("b", 4.1), ("c", 4.2))
+        read: list[str] = []
+        c.list._keys = lambda name: read.append(name) or c.frames[name]
+        for now in (4, 4.15, 4.3, 4.5, 6):
+            c.serve(now)
+        self.assertEqual(read, sorted(set(read)))
+
     def test_trozos_sin_fotogramas_clave_conocidos_se_publican(self) -> None:
         self.assertEqual(len(names(Case(("", 0), ("", 0.1), ("", 0.2)).serve(5))), 3)
 

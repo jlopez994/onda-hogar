@@ -91,7 +91,7 @@ reconocer un servidor Onda Hogar (onda-web, `docs/hogar.md`).
   otro_canal` si el aparato abrió otro canal después.
 - `GET /onda/v1/timeshift/s/{token}/index.m3u8` y `…/{n}.ts`: la lista y sus trozos.
   La primera vez espera a que acabe la tanda que el proveedor manda de golpe al abrir (hasta 2 s). `HOLD-BACK` dice a
-  cuántos segundos del final empezar: AVPlayer y ExoPlayer lo siguen solos; un reproductor que no, debe colocarse él.
+  cuántos segundos del final empezar: AVPlayer lo sigue solo; un reproductor que no (webOS), debe colocarse él.
   Lo que el proveedor repite al reconectar no sale en la lista: en su sitio hay una discontinuidad.
 - Con `&audios=1` al abrir, los audios por separado (abajo).
 - `DELETE /onda/v1/timeshift/s/{token}`: cierra la sesión. Si no, caduca a los 5 min sin peticiones.

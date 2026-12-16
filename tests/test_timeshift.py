@@ -158,6 +158,15 @@ class TimeshiftTest(unittest.TestCase):
         self.assertEqual(body.count(b"#EXTINF"), 6)
         self.assertIn(b"\n#EXT-X-SERVER-CONTROL:HOLD-BACK=16.0\n", body)
 
+    def test_una_lectura_fallida_no_da_una_lista_vacia(self) -> None:
+        token = self.token()
+        self.assertEqual(self.playlist(token)[0], 200)
+        path = self.dir / token / timeshift.PLAYLIST
+        path.unlink()  # el falso la reescribe en menos de 1 s
+        status, _, body = self.playlist(token)
+        self.assertEqual(status, 200)
+        self.assertIn(b"#EXTINF", body)
+
     def test_una_tanda_sin_fin_no_retiene_la_lista(self) -> None:
         with mock.patch.object(timeshift, "BURST_GAP", 60), mock.patch.object(timeshift, "BURST_MAX", 0.3):
             token = self.token()

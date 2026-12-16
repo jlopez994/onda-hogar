@@ -231,18 +231,18 @@ class Sessions:
                 data, count = sess.list.serve(data, time.time())
             if count >= MIN_SEGMENTS and enough is None:
                 enough = time.monotonic()
-            done = enough is not None and (sess.started or self._settled(sess, data) or time.monotonic() - enough > BURST_MAX)
+            done = enough is not None and count > 0 and (sess.started or self._settled(sess) or time.monotonic() - enough > BURST_MAX)
             if not done and sess.token not in self._by_token:  # se cerró mientras se esperaba
                 return None
             if done or time.monotonic() >= deadline:
                 self.get(sess.token)  # la espera también cuenta como uso
                 sess.started = sess.started or enough is not None
-                return data if enough is not None else None
+                return data if enough is not None and count else None
             time.sleep(0.2)
 
     @staticmethod
-    def _settled(sess: Session, playlist: bytes) -> bool:
-        return time.time() - _written(sess.dir, playlist.splitlines()[-1].decode()) > BURST_GAP
+    def _settled(sess: Session) -> bool:
+        return time.time() - _written(sess.dir, PLAYLIST) > BURST_GAP
 
     def master(self, sess: Session, playlist: bytes) -> bytes:
         """La lista maestra con cada audio, o b"" si el canal solo trae uno."""
