@@ -35,10 +35,12 @@ from onda.api.panel import admin_config, admin_login, admin_organizer
 from onda.api.remoto import remote
 from onda.canales import organizador
 from onda.comun import admin
-from onda.comun.acceso import GOOD_CREDENTIALS_TTL, GoodCredentials, RateLimiter, STREAM_RE, parse_reduced, as_user, rate_key, url_credentials
+from onda.comun.acceso import (
+    GOOD_CREDENTIALS_TTL, STREAM_RE, GoodCredentials, RateLimiter, as_user, asks_audios, audio_asked, parse_reduced, rate_key, url_credentials,
+)
 from onda.comun.ajustes import Config
 from onda.comun.dispatcharr import UpstreamError, admin_bytes, admin_call, num
-from onda.video import creadores, grabaciones, reducido, reglas, timeshift
+from onda.video import creadores, grabaciones, pistas, reducido, reglas, timeshift
 
 # Los nombres con los que una capa propia hecha para versiones de antes los importa (docs/api.md, «Ampliarlo»).
 _admin, _as_user, _num = admin_call, as_user, num
@@ -147,6 +149,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(405, {"error": "metodo_no_permitido"})
             return self._play_open("timeshift", parts, query)
         sess = srv.sessions.get(parts[1]) if is_session and timeshift.TOKEN_RE.fullmatch(parts[1]) else None
+        track = audio_asked(query)
         if sess is None:
             pass
         elif name is None and method == "DELETE":
@@ -157,15 +160,16 @@ class Handler(BaseHTTPRequestHandler):
             data = srv.sessions.playlist(sess, cfg.timeshift_wait)
             if data is None:
                 return self._send(504, {"error": "canal_no_disponible"})
+            if track is not None:
+                data = pistas.playlist(data, track)
+            elif asks_audios(query):
+                data = srv.sessions.master(sess, data) or data
             return self._reply(200, data, "application/vnd.apple.mpegurl", [("Cache-Control", "no-cache")])
         elif name is not None and timeshift.SEGMENT_RE.fullmatch(name) and method == "GET":
-            # int(): sin ceros delante ni nada que no sea el número del trozo en la ruta.
-            try:
-                with open(os.path.join(sess.dir, f"{int(name[:-3])}.ts"), "rb") as f:
-                    data = f.read()
-            except OSError:
-                pass
-            else:
+            data = timeshift.segment(sess, name)
+            if data is not None and track is not None:
+                data = pistas.only(data, track)
+            if data is not None:
                 return self._reply(200, data, "video/mp2t")
         self._send(404, {"error": "no_encontrado"})
 
@@ -178,7 +182,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(405, {"error": "metodo_no_permitido"})
             return self._play_open("recording", parts, query)
         rid = srv.recordings.rec_of(parts[1]) if is_session and method == "GET" and timeshift.TOKEN_RE.fullmatch(parts[1]) else None
+        track = audio_asked(query)
         data = None
+
+        def segment(name: str) -> bytes | None:
+            if REC_SEGMENT_RE.fullmatch(name):
+                return admin_bytes(cfg, f"/api/channels/recordings/{rid}/hls/{name}")
+            return srv.recordings.segment(rid, name) if timeshift.SEGMENT_RE.fullmatch(name) else None
         try:
             if rid is not None and name == timeshift.PLAYLIST:
                 self._arm(cfg.timeshift_wait + 5)
@@ -186,11 +196,15 @@ class Handler(BaseHTTPRequestHandler):
                 data = hls_list(cfg, rid) or srv.recordings.playlist(rid, cfg.timeshift_wait)
                 if data is None:
                     return self._send(504, {"error": "grabacion_no_disponible"})
+                if track is not None:
+                    data = pistas.playlist(data, track)
+                elif asks_audios(query):
+                    data = srv.recordings.master(parts[1], data, segment) or data
                 return self._reply(200, data, "application/vnd.apple.mpegurl", [("Cache-Control", "no-cache")])
-            if rid is not None and REC_SEGMENT_RE.fullmatch(name):
-                data = admin_bytes(cfg, f"/api/channels/recordings/{rid}/hls/{name}")
-            elif rid is not None and timeshift.SEGMENT_RE.fullmatch(name):
-                data = srv.recordings.segment(rid, name)
+            if rid is not None:
+                data = segment(name)
+            if data is not None and track is not None:
+                data = pistas.only(data, track)
         except UpstreamError as e:
             log.warning("recording id=%s %s: %s", rid, name, e)
             return self._send(502, {"error": "dispatcharr_no_disponible"})

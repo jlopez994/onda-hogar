@@ -51,7 +51,7 @@ class Arquitectura(unittest.TestCase):
         self.assertEqual({(a, b) for a in TEMAS for b in IMPORTS[a] & TEMAS}, CRUCES)
 
     def test_lo_puro_no_habla_con_nadie(self):
-        for modulo in ("canales.origenes", "canales.numeracion", "canales.clasificar"):
+        for modulo in ("canales.origenes", "canales.numeracion", "canales.clasificar", "video.pistas"):
             self.assertFalse(IMPORTS[modulo] & {"urllib", "http", "socket", "subprocess", "threading", "comun.dispatcharr"}, modulo)
 
     def test_solo_dispatcharr_abre_conexiones(self):

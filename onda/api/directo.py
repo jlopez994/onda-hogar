@@ -4,7 +4,7 @@ import time
 import urllib.parse
 from collections.abc import Callable, Sequence
 
-from onda.comun.acceso import GoodCredentials, RateLimiter, Rejected, as_user, parse_timeshift, url_credentials
+from onda.comun.acceso import GoodCredentials, RateLimiter, Rejected, as_user, asks_audios, parse_timeshift, url_credentials
 from onda.comun.ajustes import Config
 from onda.comun.dispatcharr import UpstreamError, admin_call, num, parallel, user_id, user_ids
 from onda.video import timeshift
@@ -200,5 +200,5 @@ def timeshift_open(
         return 503, {"error": "sin_sitio"}, "sin_sitio", username, device
     except timeshift.Superseded:
         return 409, {"error": "otro_canal"}, "otro_canal", username, device
-    location = f"{PATH_TIMESHIFT}s/{token}/{timeshift.PLAYLIST}"
+    location = f"{PATH_TIMESHIFT}s/{token}/{timeshift.PLAYLIST}" + ("?audios=1" if asks_audios(query) else "")
     return 302, {"location": location}, "ok(nueva)" if new else "ok(reutilizada)", username, device

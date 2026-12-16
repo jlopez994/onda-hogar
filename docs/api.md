@@ -90,6 +90,7 @@ reconocer un servidor Onda Hogar (onda-web, `docs/hogar.md`).
   este servicio mientras alguien lo ve. `503 sin_sitio` si no quedan plazas (`TIMESHIFT_MAX_SESSIONS`, 4); `409
   otro_canal` si el aparato abrió otro canal después.
 - `GET /onda/v1/timeshift/s/{token}/index.m3u8` y `…/{n}.ts`: la lista y sus trozos.
+- Con `&audios=1` al abrir, los audios por separado (abajo).
 - `DELETE /onda/v1/timeshift/s/{token}`: cierra la sesión. Si no, caduca a los 5 min sin peticiones.
 - El disco total del diferido tiene un tope (`TIMESHIFT_MAX_GB`, 4 GiB): al pasarlo se cierra la sesión que más ocupa.
 
@@ -127,10 +128,29 @@ apps lo toman como `true`.
 - `POST /onda/v1/record/keep` `+ {id}` → `200 {"kept":true}` o `404 no_existe`. Ya no se borra sola.
 - `GET /onda/v1/recording/{usuario}/{contraseña}/{id}.m3u8` → `302` a `s/{token}/index.m3u8`; luego
   `…/s/{token}/index.m3u8`, `…/seg_{n}.ts` (grabando) o `…/{n}.ts` (terminada). Siempre HLS: una terminada se trocea
-  otra vez en una caché local (`GRABACIONES_MAX_GB`, 14 GiB) que suelta lo que lleva más sin verse.
+  otra vez en una caché local (`GRABACIONES_MAX_GB`, 14 GiB) que suelta lo que lleva más sin verse. Con `?audios=1` al
+  abrir, los audios por separado (abajo).
 
 Con `RECORDINGS_KEEP_DAYS` (apagado por defecto), también lo grabado a mano se borra esos días después de acabar, salvo
 lo que se haya conservado.
+
+### Elegir el audio en el diferido y las grabaciones
+
+Los trozos llevan todos los audios del canal mezclados, y un reproductor solo saca uno. Con `audios=1` en la URL que abre
+el diferido o la grabación, el `302` va a `s/{token}/index.m3u8?audios=1` y, si hay más de un audio, ahí contesta una lista
+maestra: cada audio en un `EXT-X-MEDIA TYPE=AUDIO`, con su `NAME` y su `LANGUAGE` (si el canal lo dice), y el primero con
+`DEFAULT=YES`. Con un solo audio contesta la lista de siempre. Lo que contesta la primera vez vale para toda la sesión.
+
+- La maestra usa `index.m3u8?audio=0` (el vídeo con el primer audio) e `index.m3u8?audio=N` (solo ese audio), que son la
+  lista de siempre con `?audio=N` en cada trozo: mismos trozos, mismos tiempos y misma ventana. Un trozo que no traiga ese
+  audio (el canal cambió de origen) va con el primero.
+- El servidor separa el audio al servir cada trozo (`onda/video/pistas.py`): no recodifica, no guarda nada más en disco ni
+  abre otra conexión al proveedor.
+- Es opcional porque una app puede leer `index.m3u8` ella misma para saber cuánto hay guardado: sin `audios=1` ni
+  `audio=N`, la lista y los trozos no cambian. Quien lea la duración lo hace de esa lista, no de la maestra.
+- Un servidor anterior ignora `audios=1` y da la lista de siempre. Una app que reconstruya la URL del `302` tiene que
+  conservar el `?audios=1`.
+- Solo audios: los subtítulos DVB y el teletexto no caben en HLS sin convertirlos.
 
 ### Mando a distancia
 
@@ -310,5 +330,5 @@ pone cada una, p. ej. con `onda.comun.acceso.as_user`), `setup(server)` (su esta
 (ajustar las medidas de un origen antes de enseñarlas en `sources`). Sin capa, nada cambia: lo que no existe da 404.
 
 Los módulos están en el paquete `onda`: `api/` (un tema de la API cada uno), `canales/` (organizador, numeración y
-orígenes), `video/` (diferido, grabaciones y ventana reducida) y `comun/` (ajustes, credenciales y Dispatcharr). Hasta la
+orígenes), `video/` (diferido, grabaciones, sus audios y ventana reducida) y `comun/` (ajustes, credenciales y Dispatcharr). Hasta la
 1.9 estaban sueltos en `/app`: una capa que hacía `import reglas` pasa a `from onda.video import reglas`.

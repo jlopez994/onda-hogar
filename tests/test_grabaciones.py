@@ -21,6 +21,7 @@ from onda.comun import acceso  # noqa: E402
 from onda.comun import dispatcharr  # noqa: E402
 from onda.video import grabaciones as g  # noqa: E402
 import server as s  # noqa: E402
+import test_pistas as tp  # noqa: E402
 import test_server as ts  # noqa: E402
 
 PASSWORD = ts.XC_USERS["alice"]
@@ -119,7 +120,7 @@ class FakeDvr(ts.FakeDispatcharr):
                     f"#EXTINF:4.000000,\nhttp://127.0.0.1:{port}/api/channels/recordings/{rec['id']}/hls/seg_{i:05d}.ts\n" for i in range(n))
                 return self._send(200, body.encode(), "application/x-mpegURL")
             if rest[2] == "seg_00001.ts":
-                return self._send(200, SEGMENT, "video/mp2t")
+                return self._send(200, self.server.segment, "video/mp2t")
         self._send(404, b"{}", "application/json")
 
     def do_POST(self) -> None:
@@ -170,6 +171,7 @@ class GrabacionesTest(unittest.TestCase):
         self.fake.fail_stop, self.fake.paginated, self.fake.changed, self.fake.fail_change = set(), False, [], set()
         self.fake.recs, self.fake.created, self.fake.deleted = copy.deepcopy(RECS), [], []
         self.fake.segments, self.fake.reject_create, self.fake.rec_stopped = {17: 0}, False, []
+        self.fake.segment = SEGMENT
         self.fake.lose_answer, self.fake.rename_lost, self.fake.add_lost = False, None, None
         ts.serve(self.fake)
         self.tmp = tempfile.TemporaryDirectory()
@@ -496,6 +498,27 @@ class GrabacionesTest(unittest.TestCase):
         # Dígitos que no son ASCII: ni casan con el trozo ni rompen la petición a Dispatcharr.
         self.assertEqual(self.call("GET", f"{seg}/{urllib.parse.quote('seg_٠٠٠٠١.ts')}")[0], 404)
         self.assertFalse(self.calls.exists())  # en curso no se trocea nada
+
+    def test_con_audios_una_en_curso_da_cada_audio_aparte(self) -> None:
+        path = f"{s.PATH_RECORDING}alice/{urllib.parse.quote(PASSWORD, safe='')}/10.m3u8?audios=1"
+        plain = self.call("GET", self.call("GET", path)[2]["Location"])[1]
+        self.assertEqual(plain, self.call("GET", self.play(10)[2]["Location"])[1])  # con un audio, la de siempre
+        self.fake.segment = two = tp.segment(tp.audio(0, "spa"), tp.audio(1, "eng"))
+        loc = self.call("GET", path)[2]["Location"]
+        self.assertRegex(loc, r"/index\.m3u8\?audios=1$")
+        self.assertIn(b'URI="index.m3u8?audio=1"', self.call("GET", loc)[1])
+        base = loc.rsplit("/", 1)[0]
+        self.assertIn(b"\nseg_00001.ts?audio=1\n", self.call("GET", f"{base}/index.m3u8?audio=1")[1])
+        self.assertEqual(self.call("GET", f"{base}/seg_00001.ts?audio=1")[:2], (200, tp.pistas.only(two, 1)))
+        self.assertEqual(self.call("GET", f"{base}/seg_00004.ts?audio=1")[0], 404)
+
+    def test_con_audios_una_terminada_los_saca_de_su_troceo(self) -> None:
+        loc = self.play(13)[2]["Location"]
+        self.assertEqual(self.call("GET", loc)[0], 200)
+        two = tp.segment(tp.audio(0, "spa"), tp.audio(1, "eng"))
+        (self.cache / "13" / "4.ts").write_bytes(two)
+        self.assertIn(b'URI="index.m3u8?audio=1"', self.call("GET", f"{loc}?audios=1")[1])
+        self.assertEqual(self.call("GET", f"{loc.rsplit('/', 1)[0]}/4.ts?audio=1")[:2], (200, tp.pistas.only(two, 1)))
 
     def test_reproducir_una_terminada_la_trocea_en_hls_vod(self) -> None:
         status, _, hdrs = self.play(13)
