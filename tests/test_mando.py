@@ -116,10 +116,24 @@ class Wait(unittest.TestCase):
         th.start()
         time.sleep(0.1)
         r.order("lg-1", {"action": "stop"})  # puede recogerla cualquiera de las dos, nunca las dos
-        second = r.report("ana", "lg-1", None, "lg", STATE, 0)
+        second = r.report("ana", "lg-1", None, "lg", STATE, 0.2)
         th.join(2)
         self.assertFalse(th.is_alive())
         self.assertEqual(sorted(map(len, got + [second])), [0, 1])
+
+    def test_contar_el_estado_sin_esperar_no_suelta_la_espera(self):
+        r = m.Remote()
+        got = []
+        th = threading.Thread(target=lambda: got.append(r.report("ana", "lg-1", None, "lg", STATE, 5)))
+        th.start()
+        time.sleep(0.1)
+        self.assertEqual(r.report("ana", "lg-1", None, "lg", {**STATE, "channel": 8}, 0), [])
+        time.sleep(0.1)
+        self.assertTrue(th.is_alive())
+        r.order("lg-1", {"action": "volume", "delta": -1})
+        th.join(1)
+        self.assertEqual(got, [[{"action": "volume", "delta": -1}]])
+        self.assertEqual(r.tvs()[0]["state"]["channel"], 8)
 
 
 class Estadisticas(unittest.TestCase):

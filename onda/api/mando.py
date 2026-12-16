@@ -160,9 +160,11 @@ class Remote:
             if tv is None:
                 tv = self._tvs[key] = _Tv(name or device, kind, state, now)
             tv.name, tv.kind, tv.state, tv.seen = name or device, kind, state, now
-            self._seq += 1
-            me = tv.waiter = self._seq
-            self._cv.notify_all()  # la espera anterior de esta tele, si sigue colgada, se suelta
+            if wait > 0:  # solo contar el estado no suelta la espera: la tele tardaría 2 s en volver a escuchar
+                self._seq += 1
+                tv.waiter = self._seq
+                self._cv.notify_all()  # la espera anterior de esta tele, si sigue colgada, se suelta
+            me = tv.waiter
             deadline = now + wait
             while True:
                 fresh = [o for t, o in tv.orders if self._clock() - t < ORDER_TTL_S]
