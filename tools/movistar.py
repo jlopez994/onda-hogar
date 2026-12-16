@@ -51,7 +51,7 @@ def main() -> None:
             rows[c["Dial"]] = (name, *ALIAS.get(name, ()))
     rows[REGIONAL] = tuple(dict.fromkeys(c["Nombre"] for r in REGIONES for c in fetch(r) if c["Dial"] == REGIONAL))
     lines = [f"    ({dial}, {names!r})," for dial, names in sorted(rows.items())]
-    out = os.path.join(os.path.dirname(__file__), "..", "plantilla_movistar.py")
+    out = os.path.join(os.path.dirname(__file__), "..", "onda", "canales", "plantilla_movistar.py")
     with open(out, "w", encoding="utf-8") as f:
         f.write('"""Dial de Movistar Plus+ (lo genera tools/movistar.py: no editar a mano). (dial, (nombre, alias…)).\n\n'
                 'El dial 9 es la autonómica de cada región: va ahí la única que haya."""\n\n'
