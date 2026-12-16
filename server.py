@@ -1168,7 +1168,9 @@ def record(cfg: Config, limiter: RateLimiter, record_limiter: RateLimiter, ip: s
                     if str(e).startswith("http 400 "):
                         raise Rejected(400, "peticion_invalida") from None
                     # Pudo crearla y perderse la respuesta: sin apuntarla, quien la programó no podría borrarla.
-                    if (created := scheduled(_recordings(c))) is None:
+                    # Con su mismo título: otra de esa hora puede haberla puesto Dispatcharr, y no es suya.
+                    created = scheduled(_recordings(c))
+                    if created is None or grabaciones.program_title(created) != title:
                         raise
                 if isinstance(created, dict) and type(created.get("id")) is int:
                     creators.add(created["id"], user)

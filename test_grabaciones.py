@@ -143,6 +143,8 @@ class FakeDvr(ts.FakeDispatcharr):
             rec = {"id": rid, **body}
             self.server.recs[rid] = rec
             if self.server.lose_answer:  # creada, pero la respuesta no llega
+                if self.server.rename_lost:
+                    rec["custom_properties"]["program"]["title"] = self.server.rename_lost
                 return self._send(502, b"", "text/plain")
             self._send(201, json.dumps(rec).encode(), "application/json")
 
@@ -164,7 +166,7 @@ class GrabacionesTest(unittest.TestCase):
         self.fake.fail_stop, self.fake.paginated, self.fake.changed, self.fake.fail_change = set(), False, [], set()
         self.fake.recs, self.fake.created, self.fake.deleted = copy.deepcopy(RECS), [], []
         self.fake.segments, self.fake.reject_create, self.fake.rec_stopped = {17: 0}, False, []
-        self.fake.lose_answer = False
+        self.fake.lose_answer, self.fake.rename_lost = False, None
         ts.serve(self.fake)
         self.tmp = tempfile.TemporaryDirectory()
         root = pathlib.Path(self.tmp.name)
@@ -412,6 +414,9 @@ class GrabacionesTest(unittest.TestCase):
         self.assertEqual((status, body["recording"]["canDelete"]), (201, True))
         self.assertEqual(self.app.creators.of(body["recording"]["id"]), "alice")
         self.assertEqual(len(self.fake.created), 1)
+        self.fake.rename_lost = "Otra cosa"  # la que aparece a esa hora no es la suya
+        self.assertEqual(self.rec(channel=1, start=at(200), end=at(260))[0], 502)
+        self.assertIsNone(self.app.creators.of(max(self.fake.recs)))
 
     def test_borrar_una_que_ya_no_esta_olvida_su_creador_y_su_troceo(self) -> None:
         rid = self.rec()[1]["recording"]["id"]

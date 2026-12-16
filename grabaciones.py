@@ -44,10 +44,19 @@ def iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _program(rec: dict) -> dict:
+    cp = rec.get("custom_properties") if isinstance(rec.get("custom_properties"), dict) else {}
+    return cp.get("program") if isinstance(cp.get("program"), dict) else {}
+
+
+def program_title(rec: dict) -> str | None:
+    """El título con el que se programó."""
+    return _program(rec).get("title")
+
+
 def program_times(rec: dict) -> tuple[datetime | None, datetime | None]:
     """Horas del programa sin márgenes (las de custom_properties.program); si no las hay, las de la grabación."""
-    cp = rec.get("custom_properties") if isinstance(rec.get("custom_properties"), dict) else {}
-    prog = cp.get("program") if isinstance(cp.get("program"), dict) else {}
+    prog = _program(rec)
     start = parse_time(prog.get("start_time")) or parse_time(rec.get("start_time"))
     end = parse_time(prog.get("end_time")) or parse_time(rec.get("end_time"))
     return start, end
@@ -73,8 +82,7 @@ def to_r(rec: dict, channel_name: str | None, now: datetime) -> dict | None:
     start, end = program_times(rec)
     if not (type(rec.get("id")) is int and type(rec.get("channel")) is int and start and end):
         return None
-    cp = rec.get("custom_properties") if isinstance(rec.get("custom_properties"), dict) else {}
-    prog = cp.get("program") if isinstance(cp.get("program"), dict) else {}
+    prog = _program(rec)
     status, playable = status_of(rec, now)
     return {
         "id": rec["id"], "channel": rec["channel"], "channel_name": channel_name,
