@@ -15,6 +15,8 @@ import time
 import urllib.parse
 from dataclasses import dataclass, field
 
+from onda.video import pistas
+
 TOKEN_RE = re.compile(r"[0-9a-f]{32}")
 SEGMENT_RE = re.compile(r"[0-9]{1,10}\.ts")
 PLAYLIST = "index.m3u8"
@@ -61,6 +63,9 @@ class Session:
     proc: subprocess.Popen | None = None
     exited_at: float | None = None
     restarts: list[float] = field(default_factory=list)
+    # La lista maestra, o b"" con un solo audio. Se decide una vez: un reproductor que refresca index.m3u8 no admite que
+    # cambie de una clase de lista a la otra.
+    master: bytes | None = None
 
     @property
     def agent(self) -> str:
@@ -94,6 +99,16 @@ def rejoin_skip(path: str, now: float) -> float:
     """Segundos del principio que el ffmpeg relanzado ya escribió antes de caerse (now y mtime, de reloj de pared)."""
     last = max((e.stat().st_mtime for e in os.scandir(path) if SEGMENT_RE.fullmatch(e.name)), default=None)
     return 0.0 if last is None else max(0.0, REJOIN_BEHIND - (now - last))
+
+
+def segment(sess: Session, name: str) -> bytes | None:
+    """Un trozo `{n}.ts` ya validado; None si no existe."""
+    try:
+        # int(): sin ceros delante ni nada que no sea el número del trozo en la ruta.
+        with open(os.path.join(sess.dir, f"{int(name[:-3])}.ts"), "rb") as f:
+            return f.read()
+    except OSError:
+        return None
 
 
 def clean_dir(root: str) -> None:
@@ -201,6 +216,12 @@ class Sessions:
                 self.get(sess.token)  # la espera también cuenta como uso
                 return data if done else None
             time.sleep(0.2)
+
+    def master(self, sess: Session, playlist: bytes) -> bytes:
+        """La lista maestra con cada audio, o b"" si el canal solo trae uno."""
+        if sess.master is None:
+            sess.master = pistas.master(playlist, lambda name: segment(sess, name))
+        return sess.master
 
     def _spawn(self, sess: Session, append: bool) -> None:
         out = sess.dir

@@ -17,11 +17,13 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).parents[1]))
 import server as s  # noqa: E402
+import test_pistas as tp  # noqa: E402
 import test_server as ts  # noqa: E402
 from onda.video import timeshift  # noqa: E402
 
 PASSWORD = ts.XC_USERS["alice"]
-# Según el canal: 555 se cae tras 4 trozos, 666 no conecta (y suelta la URL por stderr), 777 nunca da trozos.
+TWO = tp.segment(tp.audio(0, "spa"), tp.audio(1, "eng"))
+# Según el canal: 888 trae dos audios, 555 se cae tras 4 trozos, 666 no conecta (y suelta la URL por stderr), 777 nunca da trozos.
 FAKE_FFMPEG = r'''#!{python}
 import os, sys, time
 args = sys.argv[1:]
@@ -43,7 +45,7 @@ if "append_list" in args[args.index("-hls_flags") + 1] and os.path.exists(out):
 first = n
 while True:
     with open(seg % n, "wb") as f:
-        f.write(b"G" * 188)
+        f.write({two!r} if canal == "888.ts" else b"G" * 188)
     with open(out + ".tmp", "w") as f:
         f.write("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n")
         f.write("".join(f"#EXTINF:2.000000,\n{{i}}.ts\n" for i in range(n + 1)))
@@ -66,7 +68,7 @@ class TimeshiftTest(unittest.TestCase):
         self.calls = root / "calls"
         ffmpeg = root / "ffmpeg"
         self.env = root / "env"
-        ffmpeg.write_text(FAKE_FFMPEG.format(python=sys.executable, calls=str(self.calls), env=str(self.env)))
+        ffmpeg.write_text(FAKE_FFMPEG.format(python=sys.executable, calls=str(self.calls), env=str(self.env), two=TWO))
         ffmpeg.chmod(0o755)
         self.dir = root / "timeshift"
         self.cfg = s.Config(
@@ -149,6 +151,35 @@ class TimeshiftTest(unittest.TestCase):
             self.assertIn(want, line)
         self.assertNotIn("append_list", line)
         self.assertNotIn("EVENT", line)  # lista en vivo deslizante
+
+    def test_con_audios_una_lista_maestra_y_cada_audio_aparte(self) -> None:
+        status, hdrs, _ = self.req("GET", f"/onda/v1/timeshift/alice/{PASSWORD}/888.m3u8?device=tv&audios=1")
+        self.assertEqual(status, 302)
+        self.assertRegex(hdrs["Location"], r"^/onda/v1/timeshift/s/[0-9a-f]{32}/index\.m3u8\?audios=1$")
+        status, hdrs, master = self.req("GET", hdrs["Location"])
+        self.assertEqual((status, hdrs["Content-Type"]), (200, "application/vnd.apple.mpegurl"))
+        self.assertIn(b'LANGUAGE="en",DEFAULT=NO,AUTOSELECT=YES,URI="index.m3u8?audio=1"', master)
+        self.assertTrue(master.endswith(b"\nindex.m3u8?audio=0\n"))
+        token = self.token(stream=888)  # las de antes, en la misma sesión: la lista y los trozos de siempre
+        self.assertIn(b"\n0.ts\n", self.playlist(token)[2])
+        base = f"/onda/v1/timeshift/s/{token}"
+        self.assertEqual(self.req("GET", f"{base}/0.ts")[2], TWO)
+        for track in (0, 1):
+            self.assertIn(b"\n0.ts?audio=%d\n" % track, self.req("GET", f"{base}/index.m3u8?audio={track}")[2])
+            status, hdrs, seg = self.req("GET", f"{base}/0.ts?audio={track}")
+            self.assertEqual((status, hdrs["Content-Type"], seg), (200, "video/mp2t", tp.pistas.only(TWO, track)))
+        self.assertEqual(self.req("GET", f"{base}/999999.ts?audio=1")[0], 404)
+        self.assertEqual(len(self.ffmpeg_calls()), 1)  # ni otra conexión al proveedor
+
+    def test_con_un_audio_pedir_audios_da_la_lista_de_siempre_y_no_cambia_a_mitad(self) -> None:
+        token = self.token()
+        for _ in range(2):
+            body = self.req("GET", f"/onda/v1/timeshift/s/{token}/index.m3u8?audios=1")[2]
+            self.assertIn(b"\n0.ts\n", body)
+            self.assertNotIn(b"EXT-X-MEDIA:", body)
+            # El origen cambia y ahora trae dos: el reproductor que ya refresca esta lista no admitiría una maestra.
+            mock.patch.object(timeshift, "segment", lambda sess, name: TWO).start()
+        mock.patch.stopall()
 
     def test_device_es_opcional(self) -> None:
         self.token(device=None)

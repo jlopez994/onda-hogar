@@ -11,8 +11,10 @@ import shutil
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 
+from onda.video import pistas
 from onda.video.timeshift import PLAYLIST, _du
 
 MIN_SEGMENTS = 3
@@ -111,6 +113,7 @@ class Cache:
         self._cfg, self._clock = cfg, clock
         self._lock = threading.Lock()
         self._tokens: dict[str, list] = {}  # token -> [id, último uso]
+        self._masters: dict[str, bytes] = {}  # token -> su lista maestra, o b"" con un solo audio
         self._procs: dict[int, subprocess.Popen] = {}
         self._used: dict[int, float] = {}
         self._sizes: dict[int, int] = {}  # lo que ocupará cada troceo (bytes_written de Dispatcharr)
@@ -140,6 +143,16 @@ class Cache:
                 return None
             entry[1] = self._clock()
             return entry[0]
+
+    def master(self, token: str, playlist: bytes, load: Callable[[str], bytes | None]) -> bytes:
+        """La lista maestra con cada audio, o b"" si la grabación solo trae uno. Se decide una vez por token: un reproductor
+        que refresca index.m3u8 no admite que cambie de una clase de lista a la otra."""
+        if (known := self._masters.get(token)) is not None:
+            return known
+        made = pistas.master(playlist, load)  # fuera del lock: el trozo puede venir de Dispatcharr
+        with self._lock:
+            self._masters = {t: m for t, m in self._masters.items() if t in self._tokens} | {token: made}
+        return made
 
     def _dir(self, rid: int) -> str:
         return os.path.join(self._cfg.grabaciones_dir, str(rid))

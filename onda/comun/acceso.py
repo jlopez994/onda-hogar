@@ -201,6 +201,17 @@ def parse_timeshift(parts: list[str], query: str) -> tuple[str, str, str, int] |
     return username, password, device, int(m.group(1))
 
 
+def asks_audios(query: str) -> bool:
+    """¿El cliente pide los audios por separado? Solo quien lo sabe: las apps de antes leen index.m3u8 ellas mismas."""
+    return urllib.parse.parse_qs(query).get("audios") == ["1"]
+
+
+def audio_asked(query: str) -> int | None:
+    """El audio pedido en ?audio=N (0 a 99), o None."""
+    n = urllib.parse.parse_qs(query).get("audio", [""])[0]
+    return int(n) if n.isascii() and n.isdigit() and len(n) <= 2 else None
+
+
 def parse_reduced(parts: list[str]) -> tuple[str, str, int] | None:
     """(usuario, contraseña, stream_id) de {usuario}/{contraseña}/{stream_id}.ts, o None."""
     m = REDUCED_RE.fullmatch(parts[-1]) if len(parts) == 3 else None

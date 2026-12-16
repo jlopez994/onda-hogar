@@ -10,7 +10,7 @@ import urllib.error
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
-from onda.comun.acceso import GoodCredentials, RateLimiter, Rejected, as_user, ids_of, is_admin, parse_timeshift, printable, url_credentials
+from onda.comun.acceso import GoodCredentials, RateLimiter, Rejected, as_user, asks_audios, ids_of, is_admin, parse_timeshift, printable, url_credentials
 from onda.comun.ajustes import Config
 from onda.comun.dispatcharr import UpstreamError, admin_bytes, admin_call, num, player_api
 from onda.video import creadores, grabaciones, reglas, timeshift
@@ -291,5 +291,5 @@ def recording_open(
         return e.status, {"error": e.error}, e.error, username, "-"
     except grabaciones.Full:
         return 503, {"error": "sin_sitio"}, "sin_sitio", username, "-"
-    location = f"{PATH_RECORDING}s/{cache.open(rid)}/{timeshift.PLAYLIST}"
+    location = f"{PATH_RECORDING}s/{cache.open(rid)}/{timeshift.PLAYLIST}" + ("?audios=1" if asks_audios(query) else "")
     return 302, {"location": location}, f"ok(id={rid} {r['status']})", username, "-"
