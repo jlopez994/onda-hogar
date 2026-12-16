@@ -45,24 +45,26 @@ class ListaTest(unittest.TestCase):
         self.assertIn(b"#EXT-X-SERVER-CONTROL:HOLD-BACK=16.0\n#EXT-X-MEDIA-SEQUENCE:0\n", data)
         self.assertNotIn(b"#EXT-X-DISCONTINUITY\n", data)
 
+    # Lo medido en La 1: el trozo del corte (3) trae el final de lo nuevo (d) y el principio de lo repetido (a).
+    CUT = (("a", 0), ("b", 2), ("c", 4), ("da", 6), ("b", 6.1), ("c", 6.2), ("d", 6.3), ("e", 6.4), ("f", 8.4), ("g", 10.4))
+
     def test_lo_repetido_tras_un_corte_no_sale_y_no_se_pierde_nada(self) -> None:
-        # Lo medido en La 1: el trozo del corte (2) trae el final de lo nuevo (c) y el principio de lo repetido (a).
-        c = Case(("a", 0), ("b", 2), ("ca", 4), ("b", 4.1), ("c", 4.2), ("d", 4.3), ("e", 6.3))
-        self.assertEqual(names(c.serve(4)), ["0.ts", "1.ts"])  # el 2 empieza algo ya visto: se espera a saber qué es
-        data = c.serve(7)
-        self.assertEqual(names(data), ["0.ts", "1.ts", "4.ts", "5.ts", "6.ts"])
+        c = Case(*self.CUT)
+        self.assertEqual(names(c.serve(6)), ["0.ts", "1.ts", "2.ts"])  # el 3 empieza algo ya visto: se espera a saber qué es
+        data = c.serve(9)
+        self.assertEqual(names(data), ["0.ts", "1.ts", "2.ts", "6.ts", "7.ts", "8.ts"])
         self.assertEqual(data.count(b"#EXT-X-DISCONTINUITY\n"), 1)
-        self.assertIn(b"#EXT-X-DISCONTINUITY\n#EXTINF:2.000000,\n4.ts", data)
+        self.assertIn(b"#EXT-X-DISCONTINUITY\n#EXTINF:2.000000,\n6.ts", data)
 
     def test_no_cambia_lo_ya_publicado_y_la_numeracion_sigue(self) -> None:
-        c = Case(("a", 0), ("b", 2), ("ca", 4), ("b", 4.1), ("c", 4.2), ("d", 4.3), ("e", 6.3), ("f", 8.3))
-        c.serve(2)
-        c.serve(5)
-        data = c.serve(8.3, sequence=4)  # ffmpeg ya ha borrado los cuatro primeros, dos de ellos sin publicar
-        self.assertEqual(names(data), ["4.ts", "5.ts", "6.ts", "7.ts"])
-        self.assertIn(b"#EXT-X-MEDIA-SEQUENCE:2\n#EXT-X-DISCONTINUITY-SEQUENCE:0\n", data)
-        data = c.serve(8.3, sequence=5)  # y con él se fue la discontinuidad
-        self.assertIn(b"#EXT-X-MEDIA-SEQUENCE:3\n#EXT-X-DISCONTINUITY-SEQUENCE:1\n", data)
+        c = Case(*self.CUT)
+        c.serve(4)
+        c.serve(7)
+        data = c.serve(10.4, sequence=6)  # ffmpeg ya ha borrado los seis primeros, tres de ellos sin publicar
+        self.assertEqual(names(data), ["6.ts", "7.ts", "8.ts", "9.ts"])
+        self.assertIn(b"#EXT-X-MEDIA-SEQUENCE:3\n#EXT-X-DISCONTINUITY-SEQUENCE:0\n", data)
+        data = c.serve(10.4, sequence=7)  # y con él se fue la discontinuidad
+        self.assertIn(b"#EXT-X-MEDIA-SEQUENCE:4\n#EXT-X-DISCONTINUITY-SEQUENCE:1\n", data)
 
     def test_una_lectura_fallida_no_deshace_lo_publicado(self) -> None:
         c = Case(("a", 0), ("b", 2), ("c", 4))
@@ -77,6 +79,12 @@ class ListaTest(unittest.TestCase):
     def test_una_carta_fija_se_publica_aunque_llegue_de_golpe(self) -> None:
         c = Case(*[("x", i / 10) for i in range(12)])
         self.assertEqual(len(names(c.serve(5))), 12)
+
+    def test_un_trozo_suelto_parecido_no_se_pierde(self) -> None:
+        self.assertEqual(len(names(Case(("abc", 0), ("d", 2), ("abc", 4), ("e", 6)).serve(8))), 4)
+
+    def test_unos_fotogramas_iguales_entre_otros_nuevos_no_son_una_repeticion(self) -> None:
+        self.assertEqual(len(names(Case(("x", 0), ("a", 2), ("xbc", 2.1), ("xde", 2.2), ("f", 2.3)).serve(8))), 5)
 
     def test_una_carta_en_bucle_se_publica(self) -> None:
         # Se repite, pero a su ritmo: es lo que emite el canal.

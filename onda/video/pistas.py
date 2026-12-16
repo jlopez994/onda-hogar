@@ -117,8 +117,11 @@ def keyframes(ts: bytes) -> tuple[bytes, ...]:
         if ts[i + 1] & 0x40:  # empieza un fotograma
             if frame:
                 out.append(frame.digest())
-            frame = hashlib.md5(usedforsecurity=False) if flags & 0x20 and ts[i + 4] and ts[i + 5] & 0x40 else None
-            at += 9 + ts[at + 8] if at + 8 < i + PACKET else 0
+            key = flags & 0x20 and ts[i + 4] and ts[i + 5] & 0x40
+            start = at + 9 + ts[at + 8] if at + 8 < i + PACKET else i + PACKET
+            # Sin la cabecera entera en el paquete, sus marcas de tiempo entrarían en la huella.
+            frame = hashlib.md5(usedforsecurity=False) if key and start < i + PACKET else None
+            at = start
         if frame and flags & 0x10:
             frame.update(ts[at:i + PACKET])
     if frame:

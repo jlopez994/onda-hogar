@@ -14,7 +14,7 @@ from dataclasses import dataclass
 HOLD_BACK = 16.0
 # Cuánto atrás se busca lo repetido, en trozos publicados.
 LOOKBACK = 60
-# Una repetición trae al menos estos fotogramas clave distintos: una carta fija o un fondo negro se parecen a sí mismos.
+# Una repetición trae al menos estos fotogramas clave distintos ya vistos, en más de un trozo: una carta fija o un fondo negro se parecen a sí mismos.
 REPEAT_MIN = 3
 # Lo repetido llega de golpe. Sin otro trozo en este rato, es que el canal emite eso (una carta en bucle) y se publica.
 REPEAT_WAIT = 1.0
@@ -93,8 +93,8 @@ class Playlist:
             at_once = len(run) == 1 or last - first < sum(s.seconds for s in run[1:]) / 2
             if at_once and len(run) == len(pending) and now - last < REPEAT_WAIT:
                 return  # puede que siga: se decide entero
-            distinct = {k for s in run for k in keys[s.name]}
-            if len(distinct) >= REPEAT_MIN and at_once:
+            again = {k for s in run for k in keys[s.name] if self._repeated((k,))}
+            if len(run) > 1 and len(again) >= REPEAT_MIN and at_once:
                 self._decided.update({s.name: None for s in run})
                 self._skipped = True
             else:
