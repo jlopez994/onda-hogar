@@ -6,7 +6,6 @@ import json
 import pathlib
 import sys
 import threading
-import time
 import unittest
 import urllib.error
 import urllib.request
@@ -169,7 +168,7 @@ class Ruta(unittest.TestCase):
         return self.answers[path]
 
     def start(self, **over: object) -> None:
-        app = s.make_server(s.Config(**{"port": 0, "fail_delay": 0.0, "api_key": "k", "cuts_wait": 0.05, **over}), host="127.0.0.1")
+        app = s.make_server(s.Config(**{"port": 0, "fail_delay": 0.0, "api_key": "k", "cuts_wait": 60, **over}), host="127.0.0.1")
         threading.Thread(target=app.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(app.server_close)
         self.addCleanup(app.shutdown)
@@ -184,11 +183,17 @@ class Ruta(unittest.TestCase):
             with e:
                 return e.code, json.loads(e.read())
 
+    def settle(self) -> None:
+        """Da ya los veredictos que esperan: con esperas cortas, los de una prueba salían en la siguiente en una máquina lenta."""
+        for t in self.app.cuts._timers:
+            if not t.finished.is_set():
+                t.cancel()
+                t.function(*t.args)
+
     def logged(self, cuts: list, **extra: object) -> str:
         with self.assertLogs("onda-home", "INFO") as logs:
             self.assertEqual(self.post(cuts, **extra)[0], 200)
-            for t in list(self.app.cuts._timers):
-                t.join(5)
+            self.settle()
         return "\n".join(m for m in (r.getMessage() for r in logs.records) if m.startswith("corte culpable="))
 
     def one(self, **over: object) -> dict:
@@ -225,15 +230,16 @@ class Ruta(unittest.TestCase):
         self.assertEqual(len(self.asked), 3)  # sin preguntar además por el canal
 
     def test_la_cola_de_una_caida_no_hace_viejo_el_corte(self):
-        clock = [T + 60]
-        box = cortes.Box(s.Config(cuts_wait=0), lambda: clock[0])
+        clock, looked = [T + 60], threading.Event()
+        box = cortes.Box(s.Config(), lambda: (looked.set(), clock[0])[1])
         self.answers = {}
+        waiting = threading.Thread(target=box._settle, args=([cut()],))
         with self.assertLogs("onda-home", "INFO") as logs:
             with box._turn:
-                box.add([cut()])
-                time.sleep(0.05)  # ya espera turno
+                waiting.start()
+                self.assertTrue(looked.wait(5))  # ya ha mirado la hora: ahora espera turno
                 clock[0] += 600
-            box._timers[0].join(5)
+            waiting.join(5)
         self.assertIn("motivo=no_contesta", logs.output[-1])
 
     def test_repetido_y_tope_por_aparato(self):
@@ -244,11 +250,9 @@ class Ruta(unittest.TestCase):
 
     def test_lleno_se_vacia_al_dar_los_veredictos(self):
         with mock.patch.object(cortes, "MAX_WAITING", 3):
-            self.start(cuts_wait=0.3)
             self.assertEqual(self.post([self.one(ago_s=1000 + 60 * i) for i in range(5)])[1], {"accepted": 3})
             self.assertEqual(self.post([self.one(ago_s=5000)], device="otro")[1], {"accepted": 0})
-            for t in self.app.cuts._timers:
-                t.join(5)
+            self.settle()
             self.assertEqual(self.post([self.one(ago_s=5000)], device="otro")[1], {"accepted": 1})
 
     def test_una_tanda_lee_lo_comun_una_vez(self):
@@ -259,8 +263,7 @@ class Ruta(unittest.TestCase):
     def test_un_veredicto_que_revienta_no_ocupa_sitio(self):
         with mock.patch.object(cortes, "lines", side_effect=ValueError), self.assertLogs("onda-home", "WARNING"):
             self.post([self.one()])
-            for t in self.app.cuts._timers:
-                t.join(5)
+            self.settle()
         self.assertEqual(self.app.cuts._waiting, 0)
 
     def test_lo_viejo_se_borra(self):
