@@ -25,6 +25,10 @@ services:
     # Python y ffmpeg con su usuario no necesitan ninguna capacidad del kernel.
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+    # Su log guarda por qué se cortó cada canal (docs/api.md): sin tope crecería sin fin.
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
     environment:
       DISPATCHARR_URL: http://dispatcharr:9191
       DISPATCHARR_API_KEY: ${DISPATCHARR_API_KEY:-}

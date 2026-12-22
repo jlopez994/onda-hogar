@@ -13,7 +13,7 @@ Dispatcharr: el proxy (`Caddyfile`) manda `/onda/v1/*` a este servicio y lo dem�
 - Las URL de reproducción repiten las credenciales en cada refresco: una vez aceptadas se recuerdan 5 min (solo su hash).
 - Límite por IP (una IPv6 cuenta por su `/64`): 5 intentos de contraseña por minuto (`RATE_MAX`); cada ruta tiene
   además su cupo. Pasarse da `429 {"error":"demasiados_intentos"}` con `Retry-After`. En `now`, `report` y las de
-  administración el cupo se mira antes de leer el cuerpo.
+  administración (y en `cortes`) el cupo se mira antes de leer el cuerpo.
 - Como mucho 16 peticiones a la vez por IP (`MAX_CONNECTIONS_PER_IP`) y 64 en total (`MAX_CONNECTIONS`); pasarse da
   `429 {"error":"demasiadas_conexiones"}` con `Retry-After: 5`. Cada petición tiene 15 s en total (`REQUEST_DEADLINE`,
   más la espera del diferido o del mando) y el proxy corta los cuerpos de más de 512 KB.
@@ -181,6 +181,59 @@ El móvil maneja una tele con Onda abierta, sea cual sea el usuario de cada uno.
 
 `POST /onda/v1/report` `+ {version?, summary?, crash?, log?}` → `200 {"ref":"<id>"}`. Lo deja en el log del servicio,
 una línea por línea y sin contraseñas, para buscarlo por `ref`. No necesita la clave de API.
+
+### La caja negra: por qué se cortó un canal
+
+`POST /onda/v1/cortes` `{username,password,device,name?,kind?,version?,cuts:[…]}` → `200 {"accepted":n}`. La app manda
+los cortes cuando ya han pasado, de 1 a 10 por petición (como mucho 20 peticiones por minuto e IP, `CORTES_MAX`, y 20
+cortes cada 10 min por aparato; lo que sobra no se apunta y no cuenta en `accepted`). `kind`: `android`, `androidtv`,
+`ios`, `appletv` o `lg`. Cada corte:
+
+| Campo | |
+|---|---|
+| `channel` | el `stream_id` de la lista Xtream |
+| `ago_s` | hace cuántos segundos empezó (hasta 86400); no una hora, que el reloj de una tele puede ir mal |
+| `duration_s` | cuánto duró, o cuánto llevaba al rendirse |
+| `type` | `carga` (se quedó cargando), `congelado` (la imagen quieta sin cargar) o `fallo` (el reproductor falló) |
+| `end` | `solo` (siguió sin hacer nada), `reabierto` (la app volvió a pedir el canal), `diferido` (siguió por la lista de detrás), `rendido` (acabó en un mensaje) o `abandonado` (el usuario cambió, paró o recargó) |
+| `via` | `ts`, `diferido` o `grabacion`, como en el mando |
+| `failure` | lo primero que dijo el reproductor: `red`, `ocupado`, `flujo` (llega roto), `decodificador`, `rechazado`, `cerrado` (el servidor cerró la conexión sin más) u `otro` |
+| `buffer_s` | los segundos que tenía guardados al pararse |
+
+Solo `channel`, `ago_s` y `duration_s` son obligatorios: un valor que el servidor no conoce queda sin decir, y un corte
+sin ellos se salta (`400` si no vale ninguno). Un servidor sin esta ruta da `404`, y sin clave de API `503
+no_configurado`: la app deja de mandarlos hasta que vuelva a arrancar.
+
+A los 45 s cada corte es una línea del log del servicio, en logfmt y con `-` en lo que no se sabe:
+
+```
+corte culpable=proveedor motivo=origen_caido inicio=2026-01-15T21:04:10Z dur=14 canal=7 numero=11 origen=20 proveedor=uno tipo=carga fin=reabierto via=ts fallo=- bufer=0.1 otros=0 usuario=ana aparato=android-1 nombre=Salón app=androidtv version=1.2.3
+```
+
+`canal` es su id en Dispatcharr y `numero` el que se ve en la lista; `origen`, el id del stream que se veía. No lleva el
+nombre del canal ni el del origen (en un canal de eventos son el título del programa), ni URL, contraseñas o IP. `otros`,
+cuántos aparatos más se cortaron a la vez.
+
+El culpable sale de cruzar el corte con los eventos de Dispatcharr (`/api/core/system-events/`), el estado del canal y los
+cortes de los demás aparatos (`onda/canales/culpable.py`); no abre ninguna conexión al proveedor:
+
+| `culpable` | `motivo` |
+|---|---|
+| `proveedor` | `origen_caido` (Dispatcharr reconectó, falló o cambió de origen), `origen_lento` (por debajo de tiempo real), `flujo_roto_para_varios` |
+| `red` | `conexion_perdida` y `sin_datos_con_el_origen_bien` (entre el servidor y ese aparato), `varios_proveedores_a_la_vez` (la salida a internet del servidor) |
+| `dispatcharr` | `reinicio`, `no_contesta` |
+| `app` | `congelado_con_datos`, `decodificador` |
+| `cambio_manual` | `cambio_de_origen_pedido`: alguien cambió el origen, y el canal se reconecta para todos |
+| `sin_determinar` | `varios_aparatos_a_la_vez`, `origen_falla_al_reabrir`, `canal_ya_cerrado`, `sin_eventos` (Dispatcharr solo guarda los últimos: `max_system_events`, 100 por defecto), `sin_pistas` (corto y sin nada apuntado) |
+
+Para saber por qué se cortó anoche:
+
+- Con Docker: `docker compose logs --since 24h onda-home | grep 'corte culpable='`
+- Con Loki: `{container="onda-home"} |= "corte culpable=" | logfmt`, y para contarlos
+  `sum by (culpable, motivo) (count_over_time({container="onda-home"} |= "corte culpable=" | logfmt [24h]))`
+
+En memoria solo queda la última hora, para casar los de varios aparatos. Lo demás dura lo que dure el log: con los
+`docker-compose` de aquí, 3 ficheros de 10 MB.
 
 ### Lo que no hay
 

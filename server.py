@@ -27,6 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import MappingProxyType
 
 from onda.api import mando
+from onda.api.cortes import Box, cuts
 from onda.api.directo import PATH_TIMESHIFT, now, release, timeshift_open, wait_released
 from onda.api.fuentes import favorites_of, source, source_favorite, sources
 from onda.api.grabar import PATH_RECORDING, REC_SEGMENT_RE, hls_list, record, record_delete, record_keep, record_stop, recording_open, recordings
@@ -49,6 +50,7 @@ PATH_HEALTH = "/onda/v1/health"
 PATH_RELEASE = "/onda/v1/release"
 PATH_NOW = "/onda/v1/now"
 PATH_REPORT = "/onda/v1/report"
+PATH_CUTS = "/onda/v1/cortes"
 PATH_SOURCES = "/onda/v1/sources"
 PATH_SOURCE = "/onda/v1/source"
 PATH_SOURCE_FAVORITE = "/onda/v1/source/favorite"
@@ -65,7 +67,7 @@ PATH_ADMIN_LOGIN = "/onda/v1/admin/login"
 PATH_ADMIN_ORGANIZER = "/onda/v1/admin/organizador"
 PATH_ADMIN_CONFIG = "/onda/v1/admin/config"
 REMOTE_PATHS = {PATH_REMOTE_TV: "tv", PATH_REMOTE_TVS: "tvs", PATH_REMOTE_ORDER: "order"}
-OWN_PATHS = frozenset((PATH_HEALTH, PATH_RELEASE, PATH_NOW, PATH_REPORT, PATH_SOURCES, PATH_SOURCE, PATH_SOURCE_FAVORITE,
+OWN_PATHS = frozenset((PATH_HEALTH, PATH_RELEASE, PATH_NOW, PATH_REPORT, PATH_CUTS, PATH_SOURCES, PATH_SOURCE, PATH_SOURCE_FAVORITE,
                        PATH_RECORDINGS, PATH_RECORD, PATH_RECORD_DELETE, PATH_RECORD_STOP, PATH_RECORD_KEEP, PATH_ADMIN_LOGIN,
                        PATH_ADMIN_ORGANIZER, PATH_ADMIN_CONFIG, *REMOTE_PATHS))
 ADMIN_PATHS = frozenset((PATH_ADMIN_LOGIN, PATH_ADMIN_ORGANIZER, PATH_ADMIN_CONFIG))
@@ -324,6 +326,9 @@ class Handler(BaseHTTPRequestHandler):
         elif path == PATH_REPORT and method == "POST":
             srv = self.server
             self._answer("report", lambda ip, raw: report(srv.cfg, srv.limiter, None, ip, raw), MAX_REPORT_BODY, gate=srv.report_limiter)
+        elif path == PATH_CUTS and method == "POST":
+            srv = self.server
+            self._answer("cortes", lambda ip, raw: cuts(srv.cfg, srv.limiter, srv.good, ip, raw, srv.cuts), gate=srv.cuts_limiter)
         elif path == PATH_SOURCES and method == "POST":
             srv = self.server
             self._answer("sources", lambda ip, raw: sources(srv.cfg, srv.limiter, srv.sources_limiter, ip, raw, srv.remote.users, srv.extension.measured))
@@ -508,6 +513,8 @@ class Server(ThreadingHTTPServer):
             auto.close()
         if org := getattr(self, "organizer", None):
             org.close()
+        if box := getattr(self, "cuts", None):
+            box.close()
         super().server_close()
 
 
@@ -519,6 +526,8 @@ def make_server(cfg: Config, host: str = "0.0.0.0", limiter: RateLimiter | None 
     server.release_limiter = RateLimiter(cfg.release_max, cfg.rate_window)
     server.now_limiter = RateLimiter(cfg.now_max, cfg.rate_window)
     server.report_limiter = RateLimiter(cfg.report_max, cfg.rate_window)
+    server.cuts_limiter = RateLimiter(cfg.cuts_max, cfg.rate_window)
+    server.cuts = Box(cfg)
     server.sources_limiter = RateLimiter(cfg.sources_max, cfg.rate_window)
     server.source_limiter = RateLimiter(cfg.source_max, cfg.rate_window)
     server.good = GoodCredentials(GOOD_CREDENTIALS_TTL)

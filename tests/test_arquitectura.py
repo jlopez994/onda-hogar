@@ -10,7 +10,7 @@ RAIZ = pathlib.Path(__file__).parents[1]
 CARPETAS = ("api", "canales", "comun", "video")
 PAQUETES = {"onda", *(f"onda.{c}" for c in CARPETAS)}
 # Uno por tema de la API: no se conocen entre sí, salvo que cambiar de origen parte de lo que se está viendo.
-TEMAS = {f"api.{t}" for t in ("directo", "fuentes", "grabar", "panel", "informe", "remoto")}
+TEMAS = {f"api.{t}" for t in ("directo", "fuentes", "grabar", "panel", "informe", "remoto", "cortes")}
 CRUCES = {("api.fuentes", "api.directo")}
 
 
@@ -51,7 +51,7 @@ class Arquitectura(unittest.TestCase):
         self.assertEqual({(a, b) for a in TEMAS for b in IMPORTS[a] & TEMAS}, CRUCES)
 
     def test_lo_puro_no_habla_con_nadie(self):
-        for modulo in ("canales.origenes", "canales.numeracion", "canales.clasificar", "video.pistas"):
+        for modulo in ("canales.origenes", "canales.numeracion", "canales.clasificar", "canales.culpable", "video.pistas"):
             self.assertFalse(IMPORTS[modulo] & {"urllib", "http", "socket", "subprocess", "threading", "comun.dispatcharr"}, modulo)
 
     def test_solo_dispatcharr_abre_conexiones(self):
