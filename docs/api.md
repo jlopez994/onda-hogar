@@ -224,7 +224,7 @@ cortes de los demás aparatos (`onda/canales/culpable.py`); no abre ninguna cone
 | `dispatcharr` | `reinicio`, `no_contesta` |
 | `app` | `congelado_con_datos`, `decodificador` |
 | `cambio_manual` | `cambio_de_origen_pedido`: alguien cambió el origen, y el canal se reconecta para todos |
-| `sin_determinar` | `varios_aparatos_a_la_vez`, `origen_falla_al_reabrir`, `canal_ya_cerrado`, `sin_eventos` (Dispatcharr solo guarda los últimos: `max_system_events`, 100 por defecto), `sin_pistas` (corto y sin nada apuntado) |
+| `sin_determinar` | `varios_aparatos_a_la_vez`, `origen_falla_al_reabrir`, `canal_ya_cerrado`, `conexion_cerrada` (el servidor colgó sin apuntar por qué), `sin_eventos` (Dispatcharr solo guarda los últimos: `max_system_events`, 100 por defecto), `sin_pistas` (corto y sin nada apuntado) |
 
 Para saber por qué se cortó anoche:
 

@@ -230,6 +230,8 @@ def classify(cut: Cut, uuid: str | None, events: Sequence[Event] | None, status:
         return Verdict("app", "decodificador", stream)
     if cut.type == "congelado" and cut.buffer_s is not None and cut.buffer_s >= STOCKED:
         return Verdict("app", "congelado_con_datos", stream)
+    if cut.failure == "cerrado":  # lo cerró Dispatcharr o un proxy de por medio, y no hay apuntado por qué
+        return Verdict("sin_determinar", "conexion_cerrada", stream)
     if cut.failure == "red":
         return Verdict("red", "conexion_perdida", stream)
     dry = cut.buffer_s < STOCKED if cut.buffer_s is not None else cut.type == "carga"

@@ -6,6 +6,7 @@ import json
 import pathlib
 import sys
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -104,6 +105,7 @@ class Culpable(unittest.TestCase):
     def test_solo_un_aparato_y_el_origen_bien(self):
         self.assertEqual(judge(cut(failure="decodificador")).culprit, "app")
         self.assertEqual(judge(cut(failure="red")).reason, "conexion_perdida")
+        self.assertEqual(judge(cut(failure="cerrado", duration=40)), c.Verdict("sin_determinar", "conexion_cerrada", 10))
         self.assertEqual(judge(cut(duration=40)).reason, "sin_datos_con_el_origen_bien")
         # Corto, o parado sin saber si tenía datos: no hay con qué decidir.
         self.assertEqual(judge(cut(duration=4)).culprit, "sin_determinar")
@@ -220,6 +222,19 @@ class Ruta(unittest.TestCase):
     def test_dispatcharr_sin_contestar_no_pierde_el_corte(self):
         self.answers = {}
         self.assertIn("culpable=dispatcharr motivo=no_contesta", self.logged([self.one()]))
+        self.assertEqual(len(self.asked), 3)  # sin preguntar además por el canal
+
+    def test_la_cola_de_una_caida_no_hace_viejo_el_corte(self):
+        clock = [T + 60]
+        box = cortes.Box(s.Config(cuts_wait=0), lambda: clock[0])
+        self.answers = {}
+        with self.assertLogs("onda-home", "INFO") as logs:
+            with box._turn:
+                box.add([cut()])
+                time.sleep(0.05)  # ya espera turno
+                clock[0] += 600
+            box._timers[0].join(5)
+        self.assertIn("motivo=no_contesta", logs.output[-1])
 
     def test_repetido_y_tope_por_aparato(self):
         self.assertEqual(self.post([self.one(), self.one(ago_s=29)]), (200, {"accepted": 1}))

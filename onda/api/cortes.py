@@ -60,11 +60,12 @@ class Box:
         return len(taken)
 
     def _settle(self, cuts: list[culpable.Cut]) -> None:
+        now = self._clock()  # antes de esperar turno: con Dispatcharr colgado la cola se alarga y el corte parecería viejo
         try:
             with self._turn:
                 with self._lock:
                     recent = [c for _, c in self._recent]
-                for text in lines(self._cfg, cuts, recent, self._clock()):
+                for text in lines(self._cfg, cuts, recent, now):
                     log.info("%s", text)
         except Exception as e:  # noqa: BLE001 - corre en su hilo: sin esto los cortes se perderían sin decir nada
             log.warning("%d cortes sin veredicto: %s", len(cuts), type(e).__name__)
@@ -106,8 +107,9 @@ def lines(cfg: Config, cuts: list[culpable.Cut], recent: list[culpable.Cut], now
     raw, status, accounts = _read(cfg, EVENTS, "/proxy/ts/status", "/api/m3u/accounts/")
     events = culpable.read_events(raw)
     live = status.get("channels") if isinstance(status, dict) else None
-    channels = {}
-    for n in {c.channel for c in cuts}:
+    channels = dict.fromkeys((c.channel for c in cuts), ({}, None))
+    # Si no ha contestado a nada, preguntarle por cada canal solo gasta otro plazo entero en cada uno.
+    for n in channels if (raw, status, accounts) != (None, None, None) else ():
         channel, streams = _read(cfg, f"/api/channels/channels/{n}/", f"/api/channels/channels/{n}/streams/")
         channels[n] = channel if isinstance(channel, dict) else {}, streams
     out = []
