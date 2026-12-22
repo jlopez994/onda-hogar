@@ -86,6 +86,17 @@ resolución y fps que mide Dispatcharr, el orden se queda como está. Con `confi
 crear los que faltan; nunca toca el nombre, el número ni el grupo de tus canales ni borra los que creaste tú.
 `ORGANIZADOR=0` en `.env` lo apaga del todo.
 
+### Por qué se cortó
+
+Cuando un canal se corta o se congela, la app se lo cuenta a tu servidor (y a nadie más), que apunta en su log el canal,
+el aparato, el origen, cuánto duró y el culpable más probable: el proveedor, la red, Dispatcharr o la app.
+
+```bash
+docker compose logs --since 24h onda-home | grep 'corte culpable='
+```
+
+Qué significa cada campo, en [docs/api.md](docs/api.md#la-caja-negra-por-qué-se-cortó-un-canal).
+
 ### Tu servidor desde la app
 
 En el móvil o la tableta, Ajustes → «Tu servidor» enseña cómo fue la última pasada, ordena ahora, apaga la de cada
@@ -178,6 +189,17 @@ the resolution and fps Dispatcharr measured, the order stays as it is. With `con
 (see [the example](config/organizador.example.toml)) it also merges the same channel from several providers and can
 create the missing ones; it never changes the name, number or group of your channels nor deletes the ones you made.
 `ORGANIZADOR=0` in `.env` turns it off completely.
+
+### Why it dropped
+
+When a channel drops or freezes, the app tells your server (and nobody else), which logs the channel, the device, the
+source, how long it lasted and the most likely culprit: the provider, the network, Dispatcharr or the app.
+
+```bash
+docker compose logs --since 24h onda-home | grep 'corte culpable='
+```
+
+Each field is explained (in Spanish) in [docs/api.md](docs/api.md#la-caja-negra-por-qué-se-cortó-un-canal).
 
 ### Your server from the app
 

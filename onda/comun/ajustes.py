@@ -22,6 +22,10 @@ class Config:
     # now (pantalla de depuración) con su propio contador: si gastara el de release, los cortes al zapear fallarían.
     now_max: int = 60
     report_max: int = 6
+    # cortes: cada app manda como mucho uno por minuto, con varios dentro.
+    cuts_max: int = 20
+    # Antes de decidir el culpable de un corte: Dispatcharr apunta un origen caído al acabar sus reintentos.
+    cuts_wait: float = 45.0
     # sources con su cupo, no el de now: la pantalla de depuración consulta now cada pocos segundos.
     sources_max: int = 60
     # Cambiar de origen reconecta el canal para todos los que lo ven: pocos por minuto.
@@ -91,6 +95,7 @@ class Config:
             release_max=_int(env, "RELEASE_MAX", cls.release_max),
             now_max=_int(env, "NOW_MAX", cls.now_max),
             report_max=_int(env, "REPORT_MAX", cls.report_max),
+            cuts_max=_int(env, "CORTES_MAX", cls.cuts_max),
             sources_max=_int(env, "SOURCES_MAX", cls.sources_max),
             source_max=_int(env, "SOURCE_MAX", cls.source_max),
             request_deadline=_float(env, "REQUEST_DEADLINE", cls.request_deadline),
