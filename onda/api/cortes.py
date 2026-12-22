@@ -33,33 +33,44 @@ class Box:
     def __init__(self, cfg: Config, clock: Callable[[], float] = time.time) -> None:
         self._cfg, self._clock = cfg, clock
         self._lock = threading.Lock()
+        # Las tandas, de una en una: tras una caída llegan todas a la vez y Dispatcharr es quien peor está.
+        self._turn = threading.Lock()
         self._recent: list[tuple[float, culpable.Cut]] = []  # (llegada, corte)
-        self._timers: set[threading.Timer] = set()
+        self._waiting = 0
+        self._timers: list[threading.Timer] = []
 
     def add(self, cuts: list[culpable.Cut]) -> int:
         """Los apunta y programa su veredicto; devuelve cuántos ha aceptado (sin repetidos ni lo que pasa del tope)."""
-        now, taken = self._clock(), 0
+        now = self._clock()
+        taken: list[culpable.Cut] = []
         with self._lock:
             self._recent = [(t, c) for t, c in self._recent if now - t < KEPT][-MAX_KEPT:]
             for cut in cuts:
                 mine = [c for t, c in self._recent if (c.user, c.device) == (cut.user, cut.device) and now - t < DEVICE_WINDOW]
-                if len(mine) >= MAX_PER_DEVICE or len(self._timers) >= MAX_WAITING or any(culpable.same(cut, c) for c in mine):
+                if len(mine) >= MAX_PER_DEVICE or self._waiting >= MAX_WAITING or any(culpable.same(cut, c) for c in mine):
                     continue
                 self._recent = [*self._recent, (now, cut)]
-                timer = threading.Timer(self._cfg.cuts_wait, self._settle, (cut,))
+                self._waiting += 1
+                taken = [*taken, cut]
+            if taken:
+                timer = threading.Timer(self._cfg.cuts_wait, self._settle, (taken,))
                 timer.daemon = True
-                self._timers = {t for t in self._timers if t.is_alive()} | {timer}
+                self._timers = [*(t for t in self._timers if t.is_alive()), timer]
                 timer.start()
-                taken += 1
-        return taken
+        return len(taken)
 
-    def _settle(self, cut: culpable.Cut) -> None:
+    def _settle(self, cuts: list[culpable.Cut]) -> None:
         try:
+            with self._turn:
+                with self._lock:
+                    recent = [c for _, c in self._recent]
+                for text in lines(self._cfg, cuts, recent, self._clock()):
+                    log.info("%s", text)
+        except Exception as e:  # noqa: BLE001 - corre en su hilo: sin esto los cortes se perderían sin decir nada
+            log.warning("%d cortes sin veredicto: %s", len(cuts), type(e).__name__)
+        finally:
             with self._lock:
-                recent = [c for _, c in self._recent]
-            log.info("%s", line(self._cfg, cut, recent, self._clock()))
-        except Exception as e:  # noqa: BLE001 - corre en su hilo: sin esto el corte se perdería sin decir nada
-            log.warning("corte sin veredicto canal=%d: %s", cut.channel, type(e).__name__)
+                self._waiting -= len(cuts)
 
     def close(self) -> None:
         with self._lock:
@@ -67,13 +78,19 @@ class Box:
                 t.cancel()
 
 
-def _quiet(cfg: Config, path: str) -> Callable[[], object]:
-    def call() -> object:
-        try:
-            return admin_call(cfg, "GET", path)
-        except UpstreamError:  # lo cuenta line(), una vez por corte
-            return None
-    return call
+def _read(cfg: Config, *paths: str) -> list:
+    """Lo que conteste Dispatcharr a cada ruta de su API; None donde no contesta."""
+    def quiet(path: str) -> Callable[[], object]:
+        def call() -> object:
+            try:
+                return admin_call(cfg, "GET", path)
+            except UpstreamError:  # se cuenta abajo, en una sola línea
+                return None
+        return call
+    found = parallel(*(quiet(p) for p in paths))
+    if missing := sum(x is None for x in found):
+        log.info("cortes: Dispatcharr no contestó a %d de %d consultas", missing, len(paths))
+    return found
 
 
 def _provider(stream: int | None, streams: object, accounts: object) -> str | None:
@@ -84,29 +101,33 @@ def _provider(stream: int | None, streams: object, accounts: object) -> str | No
     return name if isinstance(name, str) else None
 
 
-def line(cfg: Config, cut: culpable.Cut, recent: list[culpable.Cut], now: float) -> str:
-    """La línea del log (docs/api.md, «La caja negra»). Solo lee la API de Dispatcharr: no abre nada en el proveedor."""
-    base = f"/api/channels/channels/{cut.channel}/"
-    channel, streams, accounts, status, raw = parallel(*(_quiet(cfg, p) for p in (
-        base, f"{base}streams/", "/api/m3u/accounts/", "/proxy/ts/status", EVENTS)))
-    if missing := sum(x is None for x in (channel, streams, accounts, status, raw)):
-        log.info("corte canal=%d: Dispatcharr no contestó a %d de 5 consultas", cut.channel, missing)
-    channel = channel if isinstance(channel, dict) else {}
-    uuid = channel["uuid"] if isinstance(channel.get("uuid"), str) else None
+def lines(cfg: Config, cuts: list[culpable.Cut], recent: list[culpable.Cut], now: float) -> list[str]:
+    """Las líneas del log (docs/api.md, «La caja negra»). Solo lee la API de Dispatcharr: no abre nada en el proveedor."""
+    raw, status, accounts = _read(cfg, EVENTS, "/proxy/ts/status", "/api/m3u/accounts/")
+    events = culpable.read_events(raw)
     live = status.get("channels") if isinstance(status, dict) else None
-    # Un canal que ya no está abierto es un estado vacío; None es que Dispatcharr no contestó.
-    here = None if live is None else next((c for c in live if isinstance(c, dict) and c.get("channel_id") == uuid), {})
-    others = culpable.together(cut, recent)
-    v = culpable.classify(cut, uuid, culpable.read_events(raw), here, others, now)
-    return "corte " + fields({
-        "culpable": v.culprit, "motivo": v.reason,
-        "inicio": datetime.fromtimestamp(cut.start, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "dur": round(cut.duration, 1),
-        # Sin el nombre del canal: en los de eventos es el título del programa.
-        "canal": cut.channel, "numero": num(channel.get("channel_number")),
-        "origen": v.stream, "proveedor": _provider(v.stream, streams, accounts),
-        "tipo": cut.type, "fin": cut.end, "via": cut.via, "fallo": cut.failure, "bufer": cut.buffer_s,
-        "otros": len(others), "usuario": cut.user, "aparato": cut.device, "nombre": cut.name, "app": cut.kind, "version": cut.version,
-    })
+    channels = {}
+    for n in {c.channel for c in cuts}:
+        channel, streams = _read(cfg, f"/api/channels/channels/{n}/", f"/api/channels/channels/{n}/streams/")
+        channels[n] = channel if isinstance(channel, dict) else {}, streams
+    out = []
+    for cut in cuts:
+        channel, streams = channels[cut.channel]
+        uuid = channel["uuid"] if isinstance(channel.get("uuid"), str) else None
+        # Un canal que ya no está abierto es un estado vacío; None es que Dispatcharr no contestó.
+        here = next((c for c in live if isinstance(c, dict) and c.get("channel_id") == uuid), {}) if isinstance(live, list) else None
+        others = culpable.together(cut, recent)
+        v = culpable.classify(cut, uuid, events, here, others, now)
+        out.append("corte " + fields({
+            "culpable": v.culprit, "motivo": v.reason,
+            "inicio": datetime.fromtimestamp(cut.start, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "dur": round(cut.duration, 1),
+            # Sin el nombre del canal: en los de eventos es el título del programa.
+            "canal": cut.channel, "numero": num(channel.get("channel_number")),
+            "origen": v.stream, "proveedor": _provider(v.stream, streams, accounts),
+            "tipo": cut.type, "fin": cut.end, "via": cut.via, "fallo": cut.failure, "bufer": cut.buffer_s,
+            "otros": len(others), "usuario": cut.user, "aparato": cut.device, "nombre": cut.name, "app": cut.kind, "version": cut.version,
+        }))
+    return out
 
 
 def fields(values: dict[str, object]) -> str:

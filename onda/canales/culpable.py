@@ -15,7 +15,7 @@ from datetime import datetime
 TYPES = frozenset(("carga", "congelado", "fallo"))
 ENDS = frozenset(("solo", "reabierto", "diferido", "rendido", "abandonado"))
 VIAS = frozenset(("ts", "diferido", "grabacion"))
-FAILURES = frozenset(("red", "ocupado", "flujo", "decodificador", "rechazado", "otro"))
+FAILURES = frozenset(("red", "ocupado", "flujo", "decodificador", "rechazado", "cerrado", "otro"))
 KINDS = frozenset(("android", "androidtv", "ios", "appletv", "lg"))
 
 MAX_AGO = 86400.0

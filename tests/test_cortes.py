@@ -227,6 +227,27 @@ class Ruta(unittest.TestCase):
         self.assertEqual(self.post(many)[1], {"accepted": 10})
         self.assertEqual(self.post([{**x, "ago_s": x["ago_s"] + 5000} for x in many])[1], {"accepted": cortes.MAX_PER_DEVICE - 11})
 
+    def test_lleno_se_vacia_al_dar_los_veredictos(self):
+        with mock.patch.object(cortes, "MAX_WAITING", 3):
+            self.start(cuts_wait=0.3)
+            self.assertEqual(self.post([self.one(ago_s=1000 + 60 * i) for i in range(5)])[1], {"accepted": 3})
+            self.assertEqual(self.post([self.one(ago_s=5000)], device="otro")[1], {"accepted": 0})
+            for t in self.app.cuts._timers:
+                t.join(5)
+            self.assertEqual(self.post([self.one(ago_s=5000)], device="otro")[1], {"accepted": 1})
+
+    def test_una_tanda_lee_lo_comun_una_vez(self):
+        out = self.logged([self.one(ago_s=1000 + 60 * i) for i in range(10)])
+        self.assertEqual(len(out.splitlines()), 10)
+        self.assertEqual(len(self.asked), 5)
+
+    def test_un_veredicto_que_revienta_no_ocupa_sitio(self):
+        with mock.patch.object(cortes, "lines", side_effect=ValueError), self.assertLogs("onda-home", "WARNING"):
+            self.post([self.one()])
+            for t in self.app.cuts._timers:
+                t.join(5)
+        self.assertEqual(self.app.cuts._waiting, 0)
+
     def test_lo_viejo_se_borra(self):
         clock = [T]
         box = cortes.Box(s.Config(cuts_wait=60), lambda: clock[0])

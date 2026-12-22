@@ -197,7 +197,7 @@ cortes cada 10 min por aparato; lo que sobra no se apunta y no cuenta en `accept
 | `type` | `carga` (se quedó cargando), `congelado` (la imagen quieta sin cargar) o `fallo` (el reproductor falló) |
 | `end` | `solo` (siguió sin hacer nada), `reabierto` (la app volvió a pedir el canal), `diferido` (siguió por la lista de detrás), `rendido` (acabó en un mensaje) o `abandonado` (el usuario cambió, paró o recargó) |
 | `via` | `ts`, `diferido` o `grabacion`, como en el mando |
-| `failure` | lo primero que dijo el reproductor: `red`, `ocupado`, `flujo` (llega roto), `decodificador`, `rechazado` u `otro` |
+| `failure` | lo primero que dijo el reproductor: `red`, `ocupado`, `flujo` (llega roto), `decodificador`, `rechazado`, `cerrado` (el servidor cerró la conexión sin más) u `otro` |
 | `buffer_s` | los segundos que tenía guardados al pararse |
 
 Solo `channel`, `ago_s` y `duration_s` son obligatorios: un valor que el servidor no conoce queda sin decir, y un corte
