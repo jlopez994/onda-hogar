@@ -6,6 +6,7 @@ import json
 import pathlib
 import sys
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -231,7 +232,7 @@ class Ruta(unittest.TestCase):
 
     def test_la_cola_de_una_caida_no_hace_viejo_el_corte(self):
         clock, looked = [T + 60], threading.Event()
-        box = cortes.Box(s.Config(), lambda: (looked.set(), clock[0])[1])
+        box = cortes.Box(s.Config(), lambda: (clock[0], looked.set())[0])
         self.answers = {}
         waiting = threading.Thread(target=box._settle, args=([cut()],))
         with self.assertLogs("onda-home", "INFO") as logs:
@@ -247,6 +248,13 @@ class Ruta(unittest.TestCase):
         many = [self.one(ago_s=1000 + 60 * i) for i in range(10)]
         self.assertEqual(self.post(many)[1], {"accepted": 10})
         self.assertEqual(self.post([{**x, "ago_s": x["ago_s"] + 5000} for x in many])[1], {"accepted": cortes.MAX_PER_DEVICE - 11})
+
+    def test_el_veredicto_sale_solo_al_pasar_la_espera(self):
+        box = cortes.Box(s.Config(cuts_wait=0))
+        with self.assertLogs("onda-home", "INFO") as logs:
+            self.assertEqual(box.add([cut(start=time.time())]), 1)
+            box._timers[0].join(5)
+        self.assertIn("corte culpable=", logs.output[-1])
 
     def test_lleno_se_vacia_al_dar_los_veredictos(self):
         with mock.patch.object(cortes, "MAX_WAITING", 3):
