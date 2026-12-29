@@ -953,6 +953,21 @@ class OndaTest(unittest.TestCase):
         self.assertEqual(self.now("alice", XC_USERS["alice"], headers=casa)[0], 200)  # quien ya entró desde ahí sigue
         self.assertEqual(self.now("bob", XC_USERS["bob"], headers=fuera)[0], 200)  # las demás cuentas, también
 
+    def test_entrar_a_la_vez_desde_una_ip_nueva_devuelve_todos_los_intentos(self) -> None:
+        limiter = acceso.PasswordLimiter(5, 2, 60)
+        a_la_vez = [limiter.take("1.1.1.1", "alice") for _ in range(2)]
+        for taken in a_la_vez:
+            limiter.accepted("1.1.1.1", "alice", taken)
+        self.assertIsNotNone(limiter.take("2.2.2.2", "alice"))
+        self.assertIsNotNone(limiter.take("3.3.3.3", "alice"))
+        self.assertIsNone(limiter.take("4.4.4.4", "alice"))
+
+    def test_una_cuenta_agotada_no_gasta_los_intentos_de_la_ip(self) -> None:
+        limiter = acceso.PasswordLimiter(1, 1, 60)
+        limiter.take("9.9.9.9", "alice")
+        self.assertIsNone(limiter.take("1.1.1.1", "alice"))
+        self.assertIsNotNone(limiter.take("1.1.1.1", "bob"))
+
     def test_una_contrasena_recordada_no_salta_el_limite_desde_otra_ip(self) -> None:
         def teles(password: str, ip: str) -> int:
             return self.call("POST", s.PATH_REMOTE_TVS, {"username": "alice", "password": password}, {"X-Forwarded-For": ip})[0]

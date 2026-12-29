@@ -98,17 +98,23 @@ class PasswordLimiter:
         with self._lock:
             return self._known.get((rate_key(ip), username), 0.0) > self._clock()
 
-    def allow(self, ip: str, username: str) -> bool:
-        return self._ips.allow(ip) and (self._is_known(ip, username) or self._users.allow(username))
+    def take(self, ip: str, username: str) -> list[tuple[RateLimiter, str]] | None:
+        """Reserva un intento, o None si no quedan. Lo reservado se devuelve con undo o accepted."""
+        if not self._ips.allow(ip):
+            return None
+        if self._is_known(ip, username):
+            return [(self._ips, ip)]
+        if not self._users.allow(username):
+            self._ips.undo(ip)  # no llegó a probar nada: que no gaste el cupo de los demás de su casa
+            return None
+        return [(self._ips, ip), (self._users, username)]
 
-    def undo(self, ip: str, username: str) -> None:
-        """Devuelve el intento: Dispatcharr no llegó a decir si la contraseña era buena."""
-        self._ips.undo(ip)
-        if not self._is_known(ip, username):
-            self._users.undo(username)
+    def undo(self, taken: list[tuple[RateLimiter, str]]) -> None:
+        for limiter, key in taken:
+            limiter.undo(key)
 
-    def accepted(self, ip: str, username: str) -> None:
-        self.undo(ip, username)
+    def accepted(self, ip: str, username: str, taken: list[tuple[RateLimiter, str]]) -> None:
+        self.undo(taken)
         now = self._clock()
         with self._lock:
             if len(self._known) > 1024:
@@ -167,16 +173,16 @@ def as_user(
         return 503, {"error": "no_configurado"}, "no_api_key", username, device
     # El intento se reserva en el límite de contraseñas antes de validar (atómico, bajo su lock) y se devuelve si la
     # contraseña es buena: en paralelo tampoco pasan más de rate_max contraseñas por ventana.
-    if not limiter.allow(ip, username):
+    if (taken := limiter.take(ip, username)) is None:
         return 429, {"error": "demasiados_intentos"}, "rate_limited", username, device
     try:
         valid = check_credentials(cfg, username, parsed[1])
     except UpstreamError as e:
-        limiter.undo(ip, username)
+        limiter.undo(taken)
         return 502, {"error": "dispatcharr_no_disponible"}, f"upstream_error({e})", username, device
     if not valid:
         return 401, {"error": "credenciales_invalidas"}, "bad_credentials", username, device
-    limiter.accepted(ip, username)
+    limiter.accepted(ip, username, taken)
     try:
         payload, result, *status = act(cfg, username)
     except UpstreamError as e:
@@ -269,15 +275,15 @@ def url_credentials(
     if good.ok(ip, username, password):
         return None
     # Como release: se reserva el intento y se devuelve si no era un fallo de contraseña.
-    if not limiter.allow(ip, username):
+    if (taken := limiter.take(ip, username)) is None:
         return 429, {"error": "demasiados_intentos"}, "rate_limited"
     try:
         valid = check_credentials(cfg, username, password)
     except UpstreamError as e:
-        limiter.undo(ip, username)
+        limiter.undo(taken)
         return 502, {"error": "dispatcharr_no_disponible"}, f"upstream_error({e})"
     if not valid:
         return 401, {"error": "credenciales_invalidas"}, "bad_credentials"
-    limiter.accepted(ip, username)
+    limiter.accepted(ip, username, taken)
     good.add(ip, username, password)
     return None
