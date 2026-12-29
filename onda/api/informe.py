@@ -4,7 +4,7 @@ import logging
 import re
 import secrets
 
-from onda.comun.acceso import RateLimiter, as_user, printable
+from onda.comun.acceso import PasswordLimiter, RateLimiter, as_user, printable
 from onda.comun.ajustes import Config
 
 log = logging.getLogger("onda-home")
@@ -13,7 +13,7 @@ MAX_REPORT_LINES = 3000
 MAX_REPORT_LINE = 2000
 
 
-def report(cfg: Config, limiter: RateLimiter, report_limiter: RateLimiter | None, ip: str, raw: bytes) -> tuple[int, dict, str, str, str]:
+def report(cfg: Config, limiter: PasswordLimiter, report_limiter: RateLimiter | None, ip: str, raw: bytes) -> tuple[int, dict, str, str, str]:
     """Informe de la app (resumen, último cierre y su log) al log del servicio, una línea por línea: se busca por la ref."""
     def act(c: Config, user: str) -> tuple[dict, str]:
         data = json.loads(raw)  # ya validado por parse_request

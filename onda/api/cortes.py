@@ -11,7 +11,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 
 from onda.canales import culpable
-from onda.comun.acceso import GoodCredentials, RateLimiter, parse_request, printable, url_credentials
+from onda.comun.acceso import GoodCredentials, PasswordLimiter, parse_request, printable, url_credentials
 from onda.comun.ajustes import Config
 from onda.comun.dispatcharr import UpstreamError, admin_call, num, parallel
 
@@ -150,7 +150,7 @@ def _text(v: object, limit: int) -> str | None:
     return printable(v).strip()[:limit] or None if isinstance(v, str) else None
 
 
-def cuts(cfg: Config, limiter: RateLimiter, good: GoodCredentials, ip: str, raw: bytes, box: Box) -> tuple[int, dict, str, str, str]:
+def cuts(cfg: Config, limiter: PasswordLimiter, good: GoodCredentials, ip: str, raw: bytes, box: Box) -> tuple[int, dict, str, str, str]:
     """El cupo de la ruta ya se miró antes de leer el cuerpo (Handler._answer, `gate`)."""
     parsed = parse_request(raw)
     if parsed is None:

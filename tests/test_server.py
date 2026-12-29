@@ -943,6 +943,32 @@ class OndaTest(unittest.TestCase):
         self.assertEqual(acceso.rate_key("2001:db8::5|alice"), "2001:db8::/64|alice")
         self.assertEqual(acceso.rate_key("raro"), "raro")
 
+    def test_muchas_ips_no_dan_mas_intentos_contra_una_cuenta(self) -> None:
+        self.start_app(dataclasses.replace(self.cfg, rate_user_max=3))
+        casa, fuera = {"X-Forwarded-For": "1.1.1.1"}, {"X-Forwarded-For": "7.7.7.7"}
+        self.assertEqual(self.now("alice", XC_USERS["alice"], headers=casa)[0], 200)
+        intentos = [self.now("alice", "otra", headers={"X-Forwarded-For": f"9.9.9.{i}"})[0] for i in range(4)]
+        self.assertEqual(intentos, [401, 401, 401, 429])
+        self.assertEqual(self.now("alice", XC_USERS["alice"], headers=fuera)[0], 429)  # acertar tampoco se distingue
+        self.assertEqual(self.now("alice", XC_USERS["alice"], headers=casa)[0], 200)  # quien ya entró desde ahí sigue
+        self.assertEqual(self.now("bob", XC_USERS["bob"], headers=fuera)[0], 200)  # las demás cuentas, también
+
+    def test_una_contrasena_recordada_no_salta_el_limite_desde_otra_ip(self) -> None:
+        def teles(password: str, ip: str) -> int:
+            return self.call("POST", s.PATH_REMOTE_TVS, {"username": "alice", "password": password}, {"X-Forwarded-For": ip})[0]
+
+        self.assertEqual(teles(XC_USERS["alice"], "1.1.1.1"), 200)
+        self.assertEqual([teles("otra", "9.9.9.9") for _ in range(5)], [401] * 5)
+        self.assertEqual(teles(XC_USERS["alice"], "9.9.9.9"), 429)
+        self.assertEqual(teles(XC_USERS["alice"], "1.1.1.1"), 200)
+
+    def test_entrar_bien_no_gasta_intentos_de_la_cuenta(self) -> None:
+        self.start_app(dataclasses.replace(self.cfg, rate_user_max=1))
+        for i in range(4):
+            self.assertEqual(self.now("alice", XC_USERS["alice"], headers={"X-Forwarded-For": f"9.9.9.{i}"})[0], 200)
+        self.fake.mode = "error"
+        self.assertEqual([self.now("alice", "x", headers={"X-Forwarded-For": f"8.8.8.{i}"})[0] for i in range(2)], [502, 502])
+
     def test_conexiones_a_la_vez_por_ip(self) -> None:
         self.start_app(dataclasses.replace(self.cfg, max_connections_per_ip=1, remote_wait=1.0))
         tele = {"username": "alice", "password": XC_USERS["alice"], "device": "lg-salon", "kind": "lg", "state": {"channel": 7, "stats": {"via": "ts"}}, "wait": True}

@@ -2,12 +2,12 @@
 import json
 
 from onda.api import mando
-from onda.comun.acceso import GoodCredentials, RateLimiter, parse_request, url_credentials
+from onda.comun.acceso import GoodCredentials, PasswordLimiter, RateLimiter, parse_request, url_credentials
 from onda.comun.ajustes import Config
 
 
 def remote(
-    cfg: Config, limiter: RateLimiter, remote_limiter: RateLimiter, good: GoodCredentials, ip: str, raw: bytes,
+    cfg: Config, limiter: PasswordLimiter, remote_limiter: RateLimiter, good: GoodCredentials, ip: str, raw: bytes,
     remote_: "mando.Remote", what: str,
 ) -> tuple[int, dict, str, str, str]:
     """Mando: la tele cuenta lo que tiene puesto y recoge órdenes (`tv`), el móvil lista teles (`tvs`) o manda una (`order`).

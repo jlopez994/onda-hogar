@@ -9,7 +9,7 @@ from collections.abc import Callable
 
 from onda.api.directo import watched_uuid
 from onda.canales import origenes
-from onda.comun.acceso import RateLimiter, Rejected, as_user, ids_of
+from onda.comun.acceso import PasswordLimiter, RateLimiter, Rejected, as_user, ids_of
 from onda.comun.ajustes import Config
 from onda.comun.dispatcharr import UpstreamError, admin_call, num, parallel
 
@@ -91,7 +91,7 @@ def channel_sources(cfg: Config, uuid: str, channel: int, favorite: int | None =
 
 
 def sources(
-    cfg: Config, limiter: RateLimiter, sources_limiter: RateLimiter, ip: str, raw: bytes, tv_users: Callable[[], set[str]] = set,
+    cfg: Config, limiter: PasswordLimiter, sources_limiter: RateLimiter, ip: str, raw: bytes, tv_users: Callable[[], set[str]] = set,
     measured: Callable[[dict], dict] = lambda stats: stats,
 ) -> tuple[int, dict, str, str, str]:
     """Orígenes de un canal que ve el usuario o una tele del mando (de cualquier usuario: el móvil la maneja)."""
@@ -115,7 +115,7 @@ def sources(
 
 
 def source(
-    cfg: Config, limiter: RateLimiter, source_limiter: RateLimiter, ip: str, raw: bytes, tv_users: Callable[[], set[str]] = set,
+    cfg: Config, limiter: PasswordLimiter, source_limiter: RateLimiter, ip: str, raw: bytes, tv_users: Callable[[], set[str]] = set,
     chosen: Callable[[str, int], None] = lambda uuid, sid: None, promote: Callable[[str, int], object] = lambda uuid, sid: None,
 ) -> tuple[int, dict, str, str, str]:
     """Cambia en caliente el origen del canal, para todos los que lo ven. `chosen`: Organizer.chosen."""
@@ -160,7 +160,7 @@ def _flag(raw: bytes, key: str) -> bool | None:
 
 
 def source_favorite(
-    cfg: Config, limiter: RateLimiter, source_limiter: RateLimiter, ip: str, raw: bytes, tv_users: Callable[[], set[str]] = set,
+    cfg: Config, limiter: PasswordLimiter, source_limiter: RateLimiter, ip: str, raw: bytes, tv_users: Callable[[], set[str]] = set,
 ) -> tuple[int, dict, str, str, str]:
     """Marca o quita el origen favorito del canal, para toda la casa; al marcarlo pasa a ser el primero de su orden."""
     channel, wanted = ids_of(raw, "channel", "source")
