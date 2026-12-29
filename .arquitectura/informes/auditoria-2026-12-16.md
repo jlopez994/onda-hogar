@@ -15,7 +15,7 @@ Hexágono, no. Vertical slice con un único cliente de Dispatcharr, que es la es
 | Repetir una numeración a medias perdía los números originales | Corregido (`onda/canales/organizador.py`) |
 | Errores de Dispatcharr distinguidos por su texto | Corregido |
 | Intentos de contraseña limitados solo por IP | Corregido: también por cuenta (#37) |
-| Si se pierde la respuesta al crear una grabación, el reintento no apunta quién la programó | Sin revisar de nuevo |
+| Si se pierde la respuesta al crear una grabación, el reintento no apunta quién la programó | Corregido en parte (`onda/api/grabar.py`): se relee y se apunta; si también falla la relectura, queda sin autor |
 
 ## Conservar
 
