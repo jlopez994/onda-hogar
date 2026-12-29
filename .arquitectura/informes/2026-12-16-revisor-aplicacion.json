@@ -1,0 +1,234 @@
+{
+  "revisor": "revisor-aplicacion",
+  "alcance": "onda-hogar: server.py, organizador.py, grabaciones.py, timeshift.py, mando.py, admin.py, reglas.py (más creadores.py y clasificar.py solo donde cruzan). Arquitectura declarada: vertical-slice, sin base de datos. Solo lectura; no he ejecutado tests.",
+  "resumen": "0 errores, 15 avisos, 3 info. Sin hexágono, y eso no cuenta como hallazgo. Lo que pesa es lo concurrente. Un cerrojo global (_RECORD_LOCK) se queda esperando a otro cerrojo (Auto._lock) mientras ambos hacen I/O con Dispatcharr. reglas._sweep vacía lo conservado si Dispatcharr contesta una lista vacía. Una grabación creada con la respuesta perdida queda sin creador. Organizador, favoritos y /source escriben el orden de streams sin coordinarse. server.py mezcla casos de uso dentro de Handler y las slices se importan entre sí. El plan para partir server.py está en el último hallazgo.",
+  "hallazgos": [
+    {
+      "id": "AP-60",
+      "severidad": "aviso",
+      "fichero": "server.py",
+      "linea": 1538,
+      "sintoma": "Handler._reduced (1538-1588) es un caso de uso entero dentro del handler HTTP: valida credenciales, toma una plaza (srv.reduced.take), lanza ffmpeg, espera la primera imagen, escribe cabeceras y bombea el stream. En el finally para el proceso, espera a Dispatcharr (wait_released) y devuelve la plaza (give). Handler._recording (1482-1514) y Handler._timeshift (1450-1480) mezclan enrutado con decisiones como `hls_list(cfg, rid) or srv.recordings.playlist(...)`. Lo mismo pasa con la lectura del segmento del diferido, que abre el fichero en el propio handler (1474).",
+      "por_que": "El curso pide que el endpoint solo traduzca protocolo y que la lógica viva en un caso de uso, para poder reutilizarla y probarla sin HTTP. Aquí la lógica de reducido, grabaciones y diferido solo se alcanza arrancando un servidor HTTP, o cuesta mucho hacerlo de otra forma.",
+      "propuesta": "Sacar la lógica a funciones por slice (`reducido_stream`, `recording_serve`, `timeshift_serve`) con la misma forma que ya tienen `record()` o `timeshift_open()`. El Handler se queda con leer, llamar y escribir. No hace falta una capa nueva.",
+      "referencia": "06-antipatrones.md §6.3 AP-60 (D8-01 §4 fila 3; D3-01 §7)",
+      "decision_relacionada": null
+    },
+    {
+      "id": "PROPIO",
+      "severidad": "aviso",
+      "fichero": "server.py",
+      "linea": 1516,
+      "sintoma": "El mismo epílogo HTTP está escrito tres veces: `_answer` (1714-1739), `_play_open` (1516-1536) y `_reduced` (1538-1588). Se repiten la espera de fail_delay en los 401 (1531, 1555, 1736), la cabecera Retry-After en los 429 (1534, 1556, 1727/1738), el log de resultado y la traducción de excepciones a 500 (1525, 1730).",
+      "por_que": "Es el Transaction Script duplicado de la vertical slice: la misma regla de borde en varios handlers. Si cambia una (por ejemplo la igualación del retraso), hay que acordarse de las otras dos.",
+      "propuesta": "Un único `_finish(status, payload, ...)` en el borde, usado por las tres rutas. No cambia la lógica. Es el mismo manejador único de errores que pide R-42.",
+      "referencia": "03-vertical-slice-tuneada.md §2.11 (antipatrones D7-04 §8: Transaction Script duplicado; errores con formatos distintos)",
+      "decision_relacionada": null
+    },
+    {
+      "id": "AP-46",
+      "severidad": "aviso",
+      "fichero": "server.py",
+      "linea": 1190,
+      "sintoma": "La regla «borra quien la programó o un admin» está escrita dos veces. `record_delete` usa `creators.of(rid) != user and not _is_admin(c, user)` (1190). `_with_can_delete` usa `anyone or m` (1076-1084) para calcular canDelete. Si una cambia sin la otra, la app enseñará un botón que el servidor rechaza, o al revés.",
+      "por_que": "Una regla de negocio repetida en varias slices es lo que el curso manda llevar al dominio cuando se repite (primero el concepto). El mismo patrón aparece en los atajos `startswith('http 404 ')` → Rejected (1195, 1219, 1371) y en lo que se copia entre `record`, `record_stop` y `record_delete`.",
+      "propuesta": "Un `puede_borrar(creators, user, rid, is_admin)` puro en un módulo de grabaciones. `record_delete` y `_with_can_delete` lo llaman. Es la primera pieza de dominio que compensa extraer; no hace falta un `shared/domain` completo.",
+      "referencia": "06-antipatrones.md §6.3 AP-46 (D2-05 §2-3); 03-vertical-slice-tuneada.md §2.11 (si no había reglas y aparecen, se refactoriza hacia el dominio cuando se repiten)",
+      "decision_relacionada": null
+    },
+    {
+      "id": "PROPIO",
+      "severidad": "aviso",
+      "fichero": "creadores.py",
+      "linea": 14,
+      "sintoma": "Las slices se importan entre sí y por privados. `creadores` importa `save_state` de `organizador` (creadores.py:14). `grabaciones` importa `PLAYLIST` y el privado `_du` de `timeshift` (grabaciones.py:16). `reglas` importa `grabaciones` (reglas.py:16). `server` importa todo. onda-provision usa a su vez los privados `server._as_user`, `server._num` y `server._admin` (casa.py:38, 43, 62) y `organizador.listing` (refresco.py:77).",
+      "por_que": "La regla de la slice es que las slices no se conocen entre sí; lo común va a un `shared` mínimo. Tal como está, tocar `organizador` puede romper creadores, y los nombres con guion bajo ya son API de facto para otro repo.",
+      "propuesta": "Un módulo pequeño (p. ej. `ficheros.py`) con `save_state` y `du`, y otro con el cliente de Dispatcharr (`_admin`, `UpstreamError`, `listing`). Los módulos viejos reexportan los nombres actuales para no romper onda-provision. Mantener `shared` mínimo, sin `BaseHandler` ni nada genérico.",
+      "referencia": "03-vertical-slice-tuneada.md §2.11 (reglas: slices que no se conocen; `shared` mínimo)",
+      "decision_relacionada": null
+    },
+    {
+      "id": "PROPIO",
+      "severidad": "info",
+      "fichero": "reglas.py",
+      "linea": 70,
+      "sintoma": "Hay dos copias del patrón «ajuste propio en /api/core/settings/ con lectura-modificación-escritura». Una es `_favorites`/`_put_favorites` (server.py:596-614) con `_favorites_lock`. La otra es `Auto._setting`/`_put` (reglas.py:70-88) con `Auto._lock`. También hay dos excepciones para lo mismo: `server.UpstreamError` (252) y `reglas.Upstream` (26). `_as_user` tiene que capturar las dos (702).",
+      "por_que": "Dos copias de la misma mecánica, con cerrojos distintos y errores distintos, y cada copia tiene sus propios fallos (ver los hallazgos de cerrojos y de lista vacía).",
+      "propuesta": "Una clase `Ajuste(api, key)` con `get/put`, usada por ambas, y una sola excepción de upstream en el módulo del cliente de Dispatcharr (que `reglas.Upstream` herede o sea la misma).",
+      "referencia": "03-vertical-slice-tuneada.md §2.11 (Transaction Script duplicado, D7-04 §8)",
+      "decision_relacionada": null
+    },
+    {
+      "id": "PROPIO",
+      "severidad": "aviso",
+      "fichero": "server.py",
+      "linea": 1146,
+      "sintoma": "Secuencia: `record` coge `_RECORD_LOCK` (1146) y, dentro, hace GET de grabaciones (1147), a veces POST de creación (1162) y, si `same` es temporal, `auto.conserve(...)` (1153). `conserve` toma `Auto._lock` (reglas.py:96). `Auto.run` mantiene ese mismo cerrojo durante toda la pasada, con un GET de ajustes, otro de grabaciones y un DELETE por cada caducada (reglas.py:115-135, upstream_timeout 5 s cada una). Resultado: con una pasada larga, todos los «Grabar» de la casa esperan en cola detrás del cerrojo global. El orden de cerrojos es siempre _RECORD_LOCK → Auto._lock, así que no hay deadlock. `record_keep` espera igual en `conserve`.",
+      "por_que": "I/O remoto con un cerrojo cogido es el equivalente en memoria de R-71. Un Dispatcharr lento convierte un cerrojo corto en una cola. `request_deadline` (15 s) corta el socket pero no el hilo, que sigue esperando y reteniendo `_RECORD_LOCK`. Hoy lo evita que las pasadas son cortas (pocas caducadas cada 10 min) y que los tiempos de red son de 5 s.",
+      "propuesta": "Sacar `auto.conserve` de `_RECORD_LOCK`: decidir dentro del cerrojo, conservar fuera. Y/o que `_sweep` suelte `Auto._lock` entre un DELETE y el siguiente. Un `acquire(timeout=...)` con 503 en vez de una espera sin fin también serviría.",
+      "referencia": "PROPIO; analogía con 04-reglas.md §3.8 R-71 (nunca I/O remoto con el recurso transaccional abierto)",
+      "decision_relacionada": null
+    },
+    {
+      "id": "PROPIO",
+      "severidad": "aviso",
+      "fichero": "server.py",
+      "linea": 807,
+      "sintoma": "`_favorites_lock` se mantiene durante todo `source_favorite`: GET de ajustes, GET del canal, PATCH de streams, PUT/POST de favoritos y, si falla, un PATCH de reversión (807-831). Pueden ser hasta 5 llamadas de 5 s, unos 25 s, con un solo hilo de la casa reteniendo el cerrojo. Todas las demás peticiones de favorito se encolan sin plazo.",
+      "por_que": "El cerrojo es necesario (evita perder una actualización del JSON del ajuste), pero la espera sin plazo hace que un Dispatcharr lento acumule hilos de 64 conexiones.",
+      "propuesta": "Mantener el cerrojo, pero con `acquire(timeout=cfg.request_deadline)` que devuelva 503, o dejar fuera lo que no necesita exclusión (la validación de `streams`, que ya está fuera). La compensación 822-831 se queda como está.",
+      "referencia": "PROPIO; analogía con 04-reglas.md §3.8 R-71",
+      "decision_relacionada": null
+    },
+    {
+      "id": "PROPIO",
+      "severidad": "aviso",
+      "fichero": "grabaciones.py",
+      "linea": 148,
+      "sintoma": "`Cache._lock` protege tokens y a la vez se mantiene durante I/O de disco y de procesos. `prepare` hace `rmtree`, `_make_room` (os.scandir y `_du` de cada carpeta de la caché, hasta 14 GB de trozos) y `makedirs` con el cerrojo cogido (148-166, 168-187). `drop` hace `p.kill()`, `p.wait(10)` y `rmtree` con el cerrojo (244-253), y `keep` lo llama una vez por carpeta huérfana (255-262). Mientras tanto `rec_of` (127-134) pide ese mismo cerrojo en cada trozo y cada lista que sirve cualquier otro reproductor, así que las otras reproducciones se quedan paradas hasta que acaba el borrado o el recuento.",
+      "por_que": "Un cerrojo que protege estado en memoria y se usa para esperar al disco hace que abrir una grabación nueva corte el vídeo de quien está viendo otra. No hay deadlock, pero sí latencia de segundos.",
+      "propuesta": "Dos cerrojos, uno para tokens (corto) y otro para la caché del disco. O decidir dentro del cerrojo qué carpetas borrar y borrarlas fuera. En `drop`, hacer `kill`/`wait` fuera del cerrojo de tokens.",
+      "referencia": "PROPIO; analogía con 04-reglas.md §3.8 R-71",
+      "decision_relacionada": null
+    },
+    {
+      "id": "PROPIO",
+      "severidad": "aviso",
+      "fichero": "reglas.py",
+      "linea": 123,
+      "sintoma": "Secuencia que borra lo que el usuario pidió conservar: (1) Dispatcharr está arrancando y GET /api/channels/recordings/ devuelve 200 con `[]`. (2) `_recordings()` solo rechaza lo que no es lista (109-110), así que `[]` pasa. (3) En `_sweep`, `gone = kept - {ids de recs}` es todo `kept` (125) y `_put(cur, kept - gone)` guarda un ajuste vacío (126). (4) En la siguiente pasada (≤10 min, 60 s tras un fallo) las temporales ya caducadas dejan de estar conservadas y `expired` las devuelve; el DELETE (131) las borra. Qué lo evita hoy: solo que Dispatcharr no conteste `[]` al arrancar. `server.record` sí lo contempla (1148: «una lista vacía puede ser Dispatcharr arrancando») y `_sweep` no.",
+      "por_que": "El comentario de 108 («una respuesta rara no es no hay ninguna») defiende justo este caso, pero solo contra el tipo. La pérdida de lo que el usuario eligió conservar no es recuperable.",
+      "propuesta": "En `_sweep`, si `recs` está vacío y `kept` no, no podar. Con ese mismo criterio, `Cache.keep` y `creators.keep` no deberían actuar con lista vacía (server.py:1067 y 1149). Una sola función `existentes()` que devuelva None si lista vacía y haya estado previo.",
+      "referencia": "PROPIO; coherente con 04-reglas.md R-65 (decidir con la lectura fiable del agregado)",
+      "decision_relacionada": null
+    },
+    {
+      "id": "PROPIO",
+      "severidad": "aviso",
+      "fichero": "server.py",
+      "linea": 1162,
+      "sintoma": "Secuencia: (1) `record` hace POST /api/channels/recordings/ (1162) y Dispatcharr crea la grabación. (2) La respuesta se pierde (timeout de 5 s, corte o reinicio): `_admin` lanza UpstreamError y el cliente recibe 502 (702). (3) El cliente reintenta. `same` ya existe (1150), no entra en el bloque de creación y por tanto no ejecuta `creators.add` (1168). Resultado: la grabación no tiene creador, su autor no puede borrarla (solo un admin, 1190) y no cuenta para `record_pending_max` (1155). Qué lo evita hoy: la idempotencia por canal+inicio evita duplicados, pero no repara el creador. Fuera de este caso, si falla después del POST (por ejemplo `auto.kept()` o `_users`), el reintento devuelve «ya existía» y todo sigue bien.",
+      "por_que": "Dos escrituras en dos sistemas sin atomicidad: si se rompe entre ellas, queda un estado a medias que el reintento no cura.",
+      "propuesta": "En el `except UpstreamError` que no es 400, volver a listar (ya estamos dentro del cerrojo) y, si aparece una con ese canal+inicio que no estaba en `recs`, hacerle `creators.add`. Así no se reclama una ajena que ya existiera.",
+      "referencia": "PROPIO; analogía con 04-reglas.md R-71 (efectos externos y su compensación)",
+      "decision_relacionada": null
+    },
+    {
+      "id": "PROPIO",
+      "severidad": "aviso",
+      "fichero": "server.py",
+      "linea": 1192,
+      "sintoma": "Secuencia en `record_delete`: (1) DELETE a Dispatcharr llega y borra, pero la respuesta se pierde: 502. (2) El cliente reintenta y recibe 404 → `Rejected(404, 'no_existe')` (1195-1196), que sale antes de `cache.drop(rid)` y `creators.drop(rid)` (1198-1199). La caché HLS y el creador se quedan hasta la próxima limpieza (`cache.keep` en el listado, `creators.keep` en `record`). Lo mismo si borra a la vez `Auto._sweep`. Qué lo evita hoy: esas dos limpiezas tardías, que además llevan el riesgo de la lista vacía (ver hallazgo de reglas.py).",
+      "por_que": "Un 404 en un borrado es «ya está hecho»; el estado local debería limpiarse igualmente y la operación quedar idempotente.",
+      "propuesta": "En el 404, hacer `cache.drop` y `creators.drop` antes de devolver la respuesta. Valorar devolver `{'deleted': True}` en vez del error.",
+      "referencia": "PROPIO; analogía con 04-reglas.md R-71",
+      "decision_relacionada": null
+    },
+    {
+      "id": "PROPIO",
+      "severidad": "info",
+      "fichero": "server.py",
+      "linea": 1147,
+      "sintoma": "`record` devuelve una grabación («ya existía») leída dentro de `_RECORD_LOCK` (1147-1171), pero `record_delete` y `Auto._sweep` no cogen ese cerrojo. Secuencia: (1) A pide Grabar y `same` = X. (2) B (autor o admin) borra X. (3) A responde 200 con X, que ya no existe. La app muestra una grabación fantasma hasta el siguiente listado. La ventana es de milisegundos. Hoy tampoco hay protección frente a `Auto._sweep` borrando algo que `_watching` no vio abrirse justo antes (reglas.py:128-131). La consecuencia es un 404 en reproducción.",
+      "por_que": "El cerrojo de `record` evita duplicados entre programadores, pero no serializa contra los que borran. Es una carrera de baja gravedad, no un fallo de datos.",
+      "propuesta": "Dejarlo como está y documentarlo, o volver a leer X justo antes de responder (el `_r` de 1173 ya consulta Dispatcharr para el HLS).",
+      "referencia": "PROPIO",
+      "decision_relacionada": null
+    },
+    {
+      "id": "PROPIO",
+      "severidad": "aviso",
+      "fichero": "organizador.py",
+      "linea": 417,
+      "sintoma": "El orden de streams de un canal lo escriben a la vez al menos cuatro caminos sin cerrojo común: `nightly` (PATCH 552, con el orden leído al inicio en 466 y los favoritos leídos en 490), `_promote` (PATCH 449), `source_favorite` (PATCH 821 en server.py, bajo `_favorites_lock` pero no bajo `_pass`) y la reversión de 828. Secuencia concreta: `drain` mira `self._pass.locked()` dentro de `_lock` (421) y, si está libre, suelta el cerrojo y recorre la cola con 3 llamadas HTTP por elemento (424-428, cada una hasta 5 s). Mientras tanto un admin lanza `run` (240-261): `_pass` queda cogido y `nightly` lee los canales. Si `_promote` hace su PATCH después de esa lectura y `nightly` hace el suyo después, `nightly` pisa el orden con el que leyó. El docstring de `drain` (414-416) describe justo esta protección. Qué lo evita hoy: `nightly` desde el bucle corre en el mismo hilo que `drain` y no se solapa, y `run` manual tiene `can_run`/TooSoon. El solape queda en los manuales. La pérdida se cura sola con la noche siguiente.",
+      "por_que": "La comprobación de `_pass` y el uso posterior no son atómicos (TOCTOU): protege el inicio de `drain`, pero no su duración.",
+      "propuesta": "Hacer `drain` con `_pass.acquire(blocking=False)` durante todo el bucle y liberarlo al terminar. Así `start()` devuelve Busy mientras se sube un origen, y la noche del bucle espera. Para `source_favorite`, ver si merece la pena el mismo `_pass`; hoy lo que se pierde es el orden de un canal hasta la noche siguiente.",
+      "referencia": "PROPIO",
+      "decision_relacionada": null
+    },
+    {
+      "id": "PROPIO",
+      "severidad": "aviso",
+      "fichero": "organizador.py",
+      "linea": 322,
+      "sintoma": "Secuencia que pierde el deshacer: (1) `_number` guarda en `state['numeracion']` los números de antes (322-327) y empieza a hacer PATCH uno a uno (328-329). (2) Dispatcharr falla en el k-ésimo: el except marca `numbering` como fallida (333-336). El deshacer de la primera tanda sigue válido. (3) El usuario pide otra vista previa; `_numbering_plan` calcula solo lo que falta por mover. Confirma. (4) `_number` vuelve a ejecutar 322-327 y sobrescribe `state['numeracion']` con el «antes» de lo que quedaba, no de lo original. Los k primeros canales ya no se pueden restaurar. Qué lo evita hoy: el docstring (307-308) promete «si falla a medias, deshacer lo devuelve todo», cierto solo hasta el siguiente intento.",
+      "por_que": "El snapshot previo es la compensación del paso a medias, pero se pierde al reintentar.",
+      "propuesta": "Si ya hay `state['numeracion']`, fusionar `antes` conservando el número más antiguo de cada id, o rechazar numerar mientras haya un deshacer sin resolver (como `NothingToUndo`).",
+      "referencia": "PROPIO",
+      "decision_relacionada": null
+    },
+    {
+      "id": "PROPIO",
+      "severidad": "aviso",
+      "fichero": "organizador.py",
+      "linea": 527,
+      "sintoma": "Qué queda a medias si Dispatcharr falla en `nightly`. Los DELETE de canales (520-523), los POST de creación (525-539) y los PATCH de orden (542-553) escriben en Dispatcharr uno a uno; el estado de `canales` con `vistos` solo se guarda al final (578-581). Si algo falla en medio, `_run` marca la noche como hecha (385-386) y no se reintenta hasta mañana. Un PATCH ya hecho cambió el orden o quitó caducados (548-549) sin que `vistos` lo sepa. clasificar.py:234-235 trata lo que había en `vistos` y ya no está en el canal como «quitado a mano» (`gone`), y eso no vuelve a añadirse. Lo mismo, en menor escala, entre el POST de creación (527) y su registro en el estado (531-533): si se corta entre los dos, el canal existe sin dueño. Qué lo evita hoy: la creación guarda el estado tras cada canal (532-533), y un fallo no corta el siguiente arranque. No he comprobado con tests que el segundo caso (caducados) llegue a darse; ver preguntas.",
+      "por_que": "El proceso por lotes no es atómico y su memoria de lo que hizo él (frente a lo que quitó el usuario) se guarda tarde.",
+      "propuesta": "Registrar el nuevo `vistos` canal a canal justo después de su PATCH exitoso (en memoria, y guardar cada N), o llevar un conjunto `quitados_por_mi` para descontarlo.",
+      "referencia": "PROPIO",
+      "decision_relacionada": null
+    },
+    {
+      "id": "PROPIO",
+      "severidad": "info",
+      "fichero": "server.py",
+      "linea": 767,
+      "sintoma": "En `source`, `chosen(uuid, wanted)` se apunta antes de `change_stream` (767-769), con CHOSEN_TTL de 900 s (organizador.py:30). Si el POST falla (UpstreamError o el 404 → «ocupado»), la marca de «elegido a mano» se queda durante 15 min. En ese rato, si Dispatcharr hace por sí mismo un failover a ese mismo origen, `origenes.observe` lo trata como elección manual y no como fallo del anterior (organizador.py:408-409). Efecto: se retrasa una penalización, no se pierde nada.",
+      "por_que": "Un efecto en memoria registrado antes de la operación remota, sin compensación al fallar.",
+      "propuesta": "Registrar `chosen` después del POST correcto (antes de `promote`), o añadir un `unchosen` en el except.",
+      "referencia": "PROPIO",
+      "decision_relacionada": null
+    },
+    {
+      "id": "PROPIO",
+      "severidad": "info",
+      "fichero": "timeshift.py",
+      "linea": 145,
+      "sintoma": "Al echar a la sesión más antigua porque no hay sitio (145-149), `_stop` mata su ffmpeg pero el agente no se añade a `_leaving`, a diferencia del cambio de canal (129-131). La nueva sesión arranca su ffmpeg en la misma llamada. El comentario de 134-135 dice que Dispatcharr tarda hasta 1,5 s en ver muerto el ffmpeg viejo; con un perfil de una conexión, la tele nueva podría caer en la carta «Could Not Dispatch». El resto del diseño de `open` (turnos, Superseded, espera fuera del cerrojo) está bien resuelto.",
+      "por_que": "Dos caminos que liberan una plaza del proveedor y solo uno espera a que Dispatcharr la vea libre.",
+      "propuesta": "Si hay `released`, esperar también a la sesión echada, con la misma mecánica que `leaving` (fuera del cerrojo, con `turn`).",
+      "referencia": "PROPIO",
+      "decision_relacionada": null
+    },
+    {
+      "id": "PROPIO",
+      "severidad": "info",
+      "fichero": "server.py",
+      "linea": 1067,
+      "sintoma": "El listado de grabaciones (`recordings_list`, una lectura) tiene efectos de escritura: `cache.keep` borra carpetas y mata ffmpeg con la lista de ids recibida (1067), sin la guarda de lista vacía. Con la lista vacía, `Cache.keep` hace `drop` de todas las carpetas (grabaciones.py:255-262). Es recuperable (se vuelven a trocear), pero cuesta CPU y disco y corta lo que se esté viendo.",
+      "por_que": "Una consulta que borra estado cambia el significado de «listar» y se ejecuta con cada petición de cada app.",
+      "propuesta": "Mover la limpieza a `Auto.loop` (que ya corre cada 10 min) y dejar `recordings_list` solo lectura. Con la guarda de lista vacía del hallazgo de reglas.py.",
+      "referencia": "PROPIO",
+      "decision_relacionada": null
+    },
+    {
+      "id": "PROPIO",
+      "severidad": "info",
+      "fichero": "server.py",
+      "linea": 1810,
+      "sintoma": "Plan para partir server.py sin cambiar lógica, con los rangos reales y lo que no se puede romper. Rangos (todos en server.py): config y parseo de entorno 100-249; errores 252-261; límites (RateLimiter, GoodCredentials) 264-333; cliente de Dispatcharr (`_player_api`, `check_credentials`, `_admin`, `_parallel`, `_users`, `_user_id(s)`) 336-421; release y espera de plazas 424-478 más `release` 939-944; now y orígenes (`_num`, `_my_channels`, `now_info`, `_watched_uuid`, `_has_room`, `channel_sources`) 481-587 y 626-661; favoritos 590-623 más `source_favorite` 781-834; `_ids`, `_as_user`, `now`, `sources`, `source` 664-778; admin 837-936; report 947-960 más `_redact`/`_printable` 1243-1256 y `parse_request` 1259-1280; remote 963-997; grabaciones (`_NoRedirect` … `record_keep`) 1000-1240; `parse_timeshift`, `parse_reduced`, `timeshift_open`, `_url_credentials`, `recording_open` 1283-1389; Handler 1392-1739; Extension 1742-1758; Server 1761-1807; `make_server`, `start_*`, `main` 1810-1890. Restricciones: (a) Dockerfile:11 copia los .py a mano a un WORKDIR plano y arranca con `python server.py`, así que cada módulo nuevo hay que añadirlo a esa línea (y los tests a 19-22); (b) onda-provision (homelab-apps/onda-provision, imagen FROM onda-hogar:1.6.0) hace `import server as hogar` y usa Server, Config, UpstreamError, RateLimiter, Extension, main, make_server y los privados `_as_user`, `_num`, `_admin` (casa.py:23-73); además importa `reglas.Auto`, `grabaciones.{program_times,parse_time,status_of,iso}` y `organizador.listing`, y lee `srv.cfg/limiter/recordings/rules` (casa.py:38-56). Sus tests meten server.py en PYTHONPATH. (c) `make_server` rellena el servidor con atributos sueltos (1812-1839) y `server_close` los busca con getattr (1799-1806): ese contrato implícito es el que usa onda-provision.",
+      "por_que": "El curso admite ficheros por slice y manda partir un fichero «cuando ya no cabe en una pantalla y media»; 1.890 líneas con 15 responsabilidades superan eso. Dado que onda-provision depende de nombres concretos, el corte tiene que mantenerlos.",
+      "propuesta": "Orden, un PR por paso y tests verdes en cada uno: (1) `dispatcharr.py` con 336-421 y `UpstreamError`; (2) `limites.py` con 264-333; (3) un módulo por slice (`origenes_http.py`, `favoritos.py`, `grabar.py`, `admin_http.py`, `mando` ya existe) moviendo las funciones tal cual; (4) `server.py` se queda con Config, Handler, Server, Extension y main, y reexporta con `from dispatcharr import UpstreamError, _admin, _num` etc. todo lo que usa onda-provision, para que `import server as hogar` siga igual. No renombrar nada hasta que provision use nombres públicos (`admin_call`, `as_user`). (5) Añadir los ficheros nuevos a Dockerfile:11 y los tests a 19-22 en el mismo PR que los crea. (6) Dejar un test de importación que compruebe la lista de nombres que provision consume, para que quitar uno rompa en el CI de onda-hogar y no en provision. Los tests de ese paso deben dejar `test_server.py` como está y mover aserciones solo cuando haga falta.",
+      "referencia": "03-vertical-slice-tuneada.md §2.11 (un fichero de slice se parte «cuando ya no cabe en una pantalla y media», D7-04 §8; ficheros de mil líneas como antipatrón)",
+      "decision_relacionada": null
+    }
+  ],
+  "bien": [
+    "server.py:674-706 `_as_user` centraliza validación de credenciales, límites y traducción de errores. Todo sale como `{\"error\": ...}` con `Rejected` (256-261) y 502 para upstream. El formato de error es uno solo, que es lo que pide la vertical slice.",
+    "server.py:383-388 `_parallel` lanza las consultas independientes a Dispatcharr con hilos propios por llamada, y la razón está escrita en el docstring.",
+    "server.py:822-831 `source_favorite` compensa: si falla guardar el ajuste, devuelve el orden anterior del canal. Y valida (409 origen_no_valido, 804-806) antes de tocar nada.",
+    "server.py:1125-1177 `record` es idempotente por canal+inicio bajo `_RECORD_LOCK`, tiene tope de pendientes por usuario, y deja fuera del cerrojo la consulta lenta a player_api (1140).",
+    "organizador.py: `_lock` solo protege estado en memoria y las llamadas a Dispatcharr van fuera de él (p. ej. 273-281, 380-386, 531-533). La exclusión de pasadas se hace con `_pass` no bloqueante (244, 638), y `save()` hace snapshot con el cerrojo y escribe fuera (210-213).",
+    "organizador.py:322-329 `_number` guarda los números de antes y los persiste antes de empezar a escribir en Dispatcharr. `save_state` es atómico con replace + fsync (178-185).",
+    "reglas.py:94-104 y 113-120 `conserve` y `run` comparten `Auto._lock`, así que una conservación no puede cruzarse con un borrado a medias. `_sweep` salta lo que `_watching` marca como en uso y no se detiene por un DELETE fallido (130-134).",
+    "timeshift.py:120-165 `Sessions.open` usa un contador de turnos (`_turn`) y `Superseded` para esperar a Dispatcharr fuera del cerrojo sin duplicar sesiones. `_stop` solo hace lo rápido con el cerrojo y delega el borrado a otro hilo (240-259). `check_disk` mide el disco fuera del cerrojo (284-294).",
+    "mando.py:140-177 usa una `Condition` con espera acotada y un `waiter` por tele, de modo que una espera colgada se suelta sola.",
+    "Hay inyección de dependencias por función (`api(método, ruta, cuerpo)` en `Organizer` y `Auto`), así que ambos se prueban sin Dispatcharr real. Sin tecnología nueva ni capas que sobren."
+  ],
+  "preguntas": [
+    "¿Puede Dispatcharr contestar 200 con `[]` en /api/channels/recordings/ mientras arranca? El hallazgo de reglas.py:123 depende de eso, y server.py:1148 sugiere que sí lo has visto.",
+    "En el hallazgo de organizador.py:527, ¿has visto alguna vez que tras una noche fallida un origen caducado no vuelva a su canal? No he podido confirmarlo sin ejecutar `clasificar.classify` con un estado parcial.",
+    "No tengo el diff ni versiones base: esta es una revisión del estado actual de main, con dos ficheros de claude-cupo modificados que no tocan nada de lo revisado.",
+    "onda-provision está en /Users/jlopez/Proyectos/homelab-apps/onda-provision, no como repo aparte en /Users/jlopez/Proyectos/onda-provision. ¿Es el que quieres decir? Si es otro, la lista de nombres que debe reexportar server.py podría ser más larga."
+  ]
+}

@@ -1,0 +1,181 @@
+{
+  "revisor": "revisor-adaptadores",
+  "alcance": "onda-hogar: entrada HTTP y acceso a Dispatcharr (server.py, organizador.py, admin.py, timeshift.py, reducido.py, grabaciones.py, reglas.py), Caddyfile, docker-compose*.yml y publico/onda.caddy",
+  "resumen": "1 error, 10 avisos, 3 info. Lo grave es que el fallo de Dispatcharr se distingue por el texto del mensaje, no por un tipo. Además, las rutas de grabación tienen una autorización inconsistente y el límite de contraseñas es solo por IP. Hay un único cliente JSON de Dispatcharr (`_admin`), pero con tres variantes de urlopen y credenciales armadas en cuatro sitios. Todo el borde HTTP, el cliente y las reglas viven en server.py (1.890 líneas). Los timeouts, la validación de rutas, los subprocesos de ffmpeg y la exposición pública están bien resueltos (ver `bien`).",
+  "hallazgos": [
+    {
+      "id": "AP-71",
+      "severidad": "error",
+      "fichero": "/Users/jlopez/Proyectos/onda-hogar/server.py",
+      "linea": 378,
+      "sintoma": "`_admin` convierte todo HTTPError en `UpstreamError(f\"http {e.code} {path}\")` y los llamadores deciden con `str(e).startswith(\"http 404 \")` en las líneas 772 (source), 1164 (record, \"http 400 \"), 1195 (record_delete), 1219 y 1221 (record_stop, 404 y 409) y 1371 (recording_open). El estado HTTP técnico de Dispatcharr viaja como texto y se vuelve a interpretar fuera del adaptador.",
+      "por_que": "El adaptador de salida debe traducir sus fallos técnicos a una excepción del puerto o a un resultado de negocio, y quien lo llama no debe leer el texto del error (R-50, AP-71). Decidir por el mensaje (el equivalente de `hasMessageContaining`, AP-24) se rompe en silencio si cambia el formato de `_admin`, por ejemplo al quitar el path o añadir el método. Además mezcla rechazo de negocio (404/409 de Dispatcharr con significado) con fallo técnico (R-51): el mismo `UpstreamError` sirve para ambos.",
+      "propuesta": "Una subclase `UpstreamHttpError(UpstreamError)` con `.status` y `.path`, o un resultado tipado. Los llamadores harían `except UpstreamHttpError as e: if e.status == 404`. El texto queda solo para el log. Cubrir cada traducción con un test que fije el status, no el mensaje.",
+      "referencia": "06-antipatrones.md §6.4 AP-71 (D4-01 §8; D4-03); 04-reglas.md §3.6 R-50 y R-51",
+      "decision_relacionada": "D-11"
+    },
+    {
+      "id": "R-51",
+      "severidad": "aviso",
+      "fichero": "/Users/jlopez/Proyectos/onda-hogar/server.py",
+      "linea": 1219,
+      "sintoma": "En `record_stop` un 404 de `POST /api/channels/recordings/{rid}/stop/` se traduce a `Rejected(404, \"no_existe\")` y un 409 a `no_esta_grabando`. El 404 también puede venir de una ruta de Dispatcharr que no existe (otra versión) y el cliente lo vería como «la grabación no existe». Ocurre igual en 1195 (DELETE) y en 772, donde un 404 se lee como «ocupado».",
+      "por_que": "Un fallo técnico (ruta o versión incompatible) se presenta como rechazo de negocio. Rechazo = valor, fallo técnico = excepción (R-51). Hoy no se distingue porque el 404 solo se reconoce por su texto.",
+      "propuesta": "Con el status tipado (hallazgo de la línea 378), comprobar antes el estado de la grabación o del canal con un GET, como ya hace `record_stop` en 1213. Reservar el 404 de Dispatcharr para un 502 si el recurso previamente existía.",
+      "referencia": "04-reglas.md §3.6 R-51 (D4-03 §2, §8; D6-05 §5.2)",
+      "decision_relacionada": "D-11"
+    },
+    {
+      "id": "AP-71",
+      "severidad": "aviso",
+      "fichero": "/Users/jlopez/Proyectos/onda-hogar/server.py",
+      "linea": 702,
+      "sintoma": "Hay dos clases para el mismo fallo, `UpstreamError` (server.py:252) y `reglas.Upstream` (reglas.py:26, \"Dispatcharr contestó algo inesperado\"). `_as_user` captura ambas, con el comentario «es el mismo Dispatcharr». reglas.py lanza `Upstream` en las líneas 74 y 110. Su `api` es el `_admin` de server.py, que lanza `UpstreamError`, y esa no se captura en reglas.py.",
+      "por_que": "La excepción del puerto debería ser una sola, definida donde la necesita quien consume (R-50). Con dos tipos, quien capture solo una deja escapar la otra. Mientras `reglas.py` cree que `_admin` solo lanza `Upstream`, un `UpstreamError` puede escaparle en las llamadas que hace por `api`.",
+      "propuesta": "Mover `UpstreamError` a un módulo del acceso a Dispatcharr (ver hallazgo de la línea 364), importarlo desde reglas.py y organizador.py, y borrar `reglas.Upstream`.",
+      "referencia": "04-reglas.md §3.6 R-50 (D4-01 §8; D4-03)",
+      "decision_relacionada": null
+    },
+    {
+      "id": "R-53",
+      "severidad": "aviso",
+      "fichero": "/Users/jlopez/Proyectos/onda-hogar/server.py",
+      "linea": 364,
+      "sintoma": "Cuántas copias del cliente de Dispatcharr hay. JSON con clave de admin: una sola, `_admin` (364). organizador.py y reglas.py no tienen cliente propio, reciben `lambda m, p, b=None: _admin(cfg, m, p, b)` (server.py:1830 y 1850), lo cual está bien. Pero en server.py hay tres variantes de urlopen: `_player_api` (336), `_admin` (364) y `_admin_bytes` (1009, con un opener propio sin redirecciones). El acceso a Dispatcharr desde ffmpeg se arma aparte en cuatro sitios: la URL `/live/{u}/{p}/{id}.ts` en timeshift.py:156 y server.py:1563, y el header X-API-Key en grabaciones.py:205. Todos leen `cfg.dispatcharr_url` y `cfg.api_key` de la `Config` global (server.py:100), y timeshift.py y grabaciones.py reciben `cfg` sin tipo.",
+      "por_que": "La configuración de un adaptador (URL, clave) tiene que vivir en el propio adaptador, no repartida por quien lo usa (R-53). Con la puerta de Dispatcharr dentro del módulo de entrada HTTP, cada cambio del cliente (timeouts, errores, cabeceras) obliga a tocar server.py, y server.py es a la vez borde HTTP y cliente. Esta es la raíz de los hallazgos de las líneas 378 y 702.",
+      "propuesta": "Un módulo `dispatcharr.py` (o `dispatcharr_cliente.py`) con una clase `Dispatcharr(url, api_key, timeout)`: `json(método, ruta, cuerpo)`, `bytes(ruta, límite)`, `player_api(...)`, `live_url(user, password, id)` y `headers_ffmpeg()`, más `UpstreamError`/`UpstreamHttpError`. server.py, timeshift.py, grabaciones.py, reducido.py y reglas.py reciben esa instancia. No hacen falta puertos formales: una clase concreta basta.",
+      "referencia": "04-reglas.md §3.6 R-53 (D8-01 §4 fila 8; AQ-07 §7.3; CI-04 §3.3)",
+      "decision_relacionada": null
+    },
+    {
+      "id": "R-40",
+      "severidad": "aviso",
+      "fichero": "/Users/jlopez/Proyectos/onda-hogar/server.py",
+      "linea": 1125,
+      "sintoma": "`record()` (1125-1179) decide reglas de negocio dentro del adaptador de entrada: duración máxima MAX_RECORDING, horizonte MAX_AHEAD, tope de pendientes por usuario, idempotencia por canal y hora de inicio, y cuándo una grabación temporal pasa a conservada. `source()` (745-778) decide `busy`/`current`/`ya_era_el_actual`. `record_delete()` (1190) decide quién puede borrar. El módulo entero tiene 1.890 líneas.",
+      "por_que": "La prueba del adaptador es «¿esta regla se aplicaría igual desde otra entrada, como CLI o el organizador?». Programar una grabación con tope de pendientes sí lo haría, y hoy solo se puede ejercitar con el servidor HTTP arrancado. El proyecto ya tiene el sitio natural (`reglas.py`, `grabaciones.py`, `creadores.py`) y las decisiones de record/source no están ahí. Sin puertos formales ni dominio rico no se pide un hexágono, solo que el borde traduzca.",
+      "propuesta": "Mover las decisiones de `record`, `source` y `source_favorite` a funciones puras o a un módulo por tema (grabaciones.py/reglas.py), de modo que `record()` en server.py parsee, llame y traduzca a status. Partir server.py en `http_*.py` por ruta o tema cuando salga el cliente de Dispatcharr.",
+      "referencia": "04-reglas.md §3.5 R-40 (D3-01 §7; D3-00); 06-antipatrones.md §6.4 AP-60",
+      "decision_relacionada": "D-10"
+    },
+    {
+      "id": "R-47",
+      "severidad": "aviso",
+      "fichero": "/Users/jlopez/Proyectos/onda-hogar/server.py",
+      "linea": 807,
+      "sintoma": "`source_favorite` encadena en el endpoint, bajo `_favorites_lock` (593), lectura del ajuste, GET del canal, PATCH del orden de streams y escritura del ajuste. Si lo último falla, restituye a mano el orden anterior (824-831). Es una operación de varios pasos con compensación manual y sin atomicidad, y el lock es solo de este proceso.",
+      "por_que": "Un endpoint que orquesta varios comandos de una misma operación pide un caso de uso con su propia compensación (R-47, AP-69). El lock de proceso no protege frente al organizador nocturno ni frente a otro cliente de Dispatcharr que toque el mismo ajuste. Mientras dura la llamada se mantiene el lock con I/O remota de hasta 5 s por paso.",
+      "propuesta": "Extraer `marcar_favorito(api, canal, origen, marca)` a un módulo (organizador.py ya conoce `onda_favoritos`) con la compensación dentro. El endpoint solo parsea y traduce. Con ese módulo, el estado del favorito vive en un solo sitio, en lugar de en server.py y en `Organizer(favorites=...)`.",
+      "referencia": "04-reglas.md §3.5 R-47 (D3-01 §7; D3-02 §7); 06-antipatrones.md §6.4 AP-69",
+      "decision_relacionada": null
+    },
+    {
+      "id": "PROPIO",
+      "severidad": "aviso",
+      "fichero": "/Users/jlopez/Proyectos/onda-hogar/server.py",
+      "linea": 1205,
+      "sintoma": "Autorización inconsistente en las rutas que cambian estado de grabaciones. `record_delete` exige ser quien la programó o admin (1190). `record_stop` (1205-1226) y `record_keep` (1229-1240) solo exigen credenciales válidas: cualquier usuario del servidor puede parar la grabación de otro (queda a medias) o conservar lo que se iba a borrar. `canDelete` (1084) solo advierte del borrado.",
+      "por_que": "Criterio propio del revisor (no es una regla del curso): una operación que destruye o altera lo ajeno debe pasar por la misma comprobación de propiedad que el borrado. El comentario de `record_stop` dice que «para eso está delete», pero stop sí corta una grabación ajena. Si es deliberado en una casa de confianza, debería estar escrito.",
+      "propuesta": "Extraer `puede_modificar(cfg, user, rid, creators)` (creador o admin, ya usado en 1190) y aplicarlo en stop y keep, o documentar en docs/api.md que stop/keep son de toda la casa y añadir un test que lo fije.",
+      "referencia": "PROPIO: criterio del revisor, contraste con R-40 (04-reglas.md §3.5)",
+      "decision_relacionada": null
+    },
+    {
+      "id": "PROPIO",
+      "severidad": "aviso",
+      "fichero": "/Users/jlopez/Proyectos/onda-hogar/server.py",
+      "linea": 690,
+      "sintoma": "Los límites de intentos de contraseña (`limiter`, 690 y 1341) se llevan por IP (`rate_key`: la IPv6 por /64), nunca por usuario. Solo `remote` usa `ip|usuario` (973). Con la entrada pública (publico/onda.caddy:3-11, cualquier ruta de `/onda/v1/*` con usuario y contraseña XC) se puede probar la contraseña de un mismo usuario desde muchas IPs sin tope por cuenta. Con 5 intentos por minuto y por IP, el tope total crece con el número de IPs.",
+      "por_que": "Criterio propio del revisor: el límite por IP frena a un atacante solo, no a uno distribuido contra una cuenta concreta; ya se hizo por usuario en `remote`, por lo que la protección es incompleta. Los fallos pasan por Dispatcharr y no hay otra defensa. Con `fail_delay` de 1 s (1736) el coste por intento es bajo.",
+      "propuesta": "Añadir un segundo contador por `username` (clave `usuario:{x}`, tope mayor, p. ej. 20 fallos por 10 min) que cuente solo fallos reales (`undo` en los aciertos, como ya se hace) y aplicarlo en `_as_user` y `_url_credentials`. Valorar un aviso al log o a Telegram cuando salte.",
+      "referencia": "PROPIO: criterio del revisor; el curso lo trata con R-52 (04-reglas.md §3.6) solo para salida",
+      "decision_relacionada": null
+    },
+    {
+      "id": "R-42",
+      "severidad": "aviso",
+      "fichero": "/Users/jlopez/Proyectos/onda-hogar/server.py",
+      "linea": 1482,
+      "sintoma": "La traducción de errores está repartida. `_answer` (1728-1732) y `_play_open` (1523-1527) tienen cada uno su catch-all que da 500 `error_interno`. `_timeshift` (1450), `_recording` (1482) y `_reduced` (1538) no tienen ninguno: `_recording` solo captura `UpstreamError`, `UnicodeEncodeError` y `grabaciones.Full`. Un `OSError` de `srv.recordings.playlist()` (`os.makedirs` en grabaciones.py:164, `shutil.rmtree`) o de `srv.sessions.playlist` sale del handler, el servidor imprime un traceback por stderr y el cliente ve la conexión cortada, sin JSON ni línea de log.",
+      "por_que": "El curso pide un único punto donde se traducen los errores al protocolo (R-42, R-80), con el 500 genérico para todo lo que se escape. Aquí hay dos copias del mismo `except Exception` y tres rutas sin red de seguridad, justo las que sirven vídeo y spawnean ffmpeg.",
+      "propuesta": "Un `_guard(handler)` o un `handle_one_request` sobrescrito en `Handler` que envuelva `_dispatch` entero: devuelve 500 `error_interno` y registra la excepción. `_answer` y `_play_open` pasan a depender de él.",
+      "referencia": "04-reglas.md §3.5 R-42 (D3-04; AQ-05 §5.4) y §3.9 R-80",
+      "decision_relacionada": "D-11"
+    },
+    {
+      "id": "R-43",
+      "severidad": "info",
+      "fichero": "/Users/jlopez/Proyectos/onda-hogar/server.py",
+      "linea": 1730,
+      "sintoma": "El catch-all de `_answer` responde bien (`error_interno`, sin detalle al cliente) pero en el log solo deja `internal_error(<TipoDeExcepción>)` (1731). El traceback se pierde. Lo mismo en `_play_open` (1526).",
+      "por_que": "El 500 no expone nada al cliente, bien, pero el detalle debe quedar en el log (R-43). Sin traceback, un fallo raro en producción no se puede diagnosticar.",
+      "propuesta": "`log.exception(\"%s ip=%s ...\", ...)` dentro del `except` (sin los datos de la petición, solo ip, user y ruta). Con cuidado de no loguear `raw`, que lleva la contraseña.",
+      "referencia": "04-reglas.md §3.5 R-43 (D3-04 §4.3)",
+      "decision_relacionada": null
+    },
+    {
+      "id": "R-43",
+      "severidad": "info",
+      "fichero": "/Users/jlopez/Proyectos/onda-hogar/server.py",
+      "linea": 933,
+      "sintoma": "En `admin_config`, si la configuración guardada no se puede leer, `error = str(e)` (de un `OSError` o `ValueError`, líneas 930-933) va en la respuesta al cliente (934). El texto de un `OSError` lleva la ruta interna (`/var/onda/organizador/...`) y el de un `ValueError` el detalle de validación.",
+      "por_que": "Solo lo ve un admin autenticado, pero la regla es que el cliente no recibe mensajes internos y el detalle va al log (R-43). Este es el único sitio donde un `str(e)` de excepción técnica llega a la respuesta; el resto de errores van por códigos estables (`error: \"...\"`).",
+      "propuesta": "Devolver un código (`config_ilegible`) y, si hace falta, el mensaje de validación solo cuando sea un `ValueError` de `clasificar.config_from`. Dejar el `OSError` en `log.error`.",
+      "referencia": "04-reglas.md §3.5 R-43 (D3-04 §4.3)",
+      "decision_relacionada": null
+    },
+    {
+      "id": "AP-76",
+      "severidad": "info",
+      "fichero": "/Users/jlopez/Proyectos/onda-hogar/grabaciones.py",
+      "linea": 205,
+      "sintoma": "El ffmpeg del troceo recibe la clave de admin en su argv: `\"-headers\", f\"X-API-Key: {cfg.api_key}\\r\\n\"`. En timeshift.py:214 y reducido.py:30 la contraseña del usuario va en la URL `-i`. En timeshift.py:222 y reducido.py:57 se quita el entorno al proceso «porque lleva la clave de admin», pero el argv es visible igual para cualquier proceso del contenedor (`/proc/<pid>/cmdline`). Además `Cache._last_error` (grabaciones.py:192-198, logueado en 158) no redacta secretos, a diferencia de `Sessions._last_error` (timeshift.py:227-238).",
+      "por_que": "Los secretos deben ir fuera de lo que se ve y se loguea (AP-76, R-56). El riesgo real es bajo: el contenedor corre solo Python y ffmpeg con uid 1000 y cap_drop ALL, pero la protección del entorno queda incompleta y las dos funciones `_last_error` no se comportan igual.",
+      "propuesta": "Si ffmpeg lo admite, pasar los headers por un fichero (`-headers` desde fichero temporal con permisos 0600 borrado después) o por un loopback propio. Mínimo: reutilizar la redacción de `Sessions._last_error` en `Cache._last_error`.",
+      "referencia": "06-antipatrones.md §6.4 AP-76 (D8-01 §4 fila 8; AQ-07 §7.3); 04-reglas.md §3.6 R-56",
+      "decision_relacionada": null
+    },
+    {
+      "id": "PROPIO",
+      "severidad": "info",
+      "fichero": "/Users/jlopez/Proyectos/onda-hogar/server.py",
+      "linea": 1557,
+      "sintoma": "Las rutas que lanzan ffmpeg se limitan solo por plazas globales. `reducido.Slots` (2 en total, 1557) no tiene tope por usuario ni duración máxima (`self._timer.cancel()` en 1571 quita el plazo del directo). `Sessions.open` (timeshift.py:120-165) limita a 4 en total y usa `device` (texto libre del cliente) para la clave `(usuario, device)`, así que un usuario puede ocupar todas las plazas y cada una consume una conexión del proveedor. Solo las cede si lleva más de 45 s sin peticiones (timeshift.py:145-149).",
+      "por_que": "Criterio propio del revisor: un único usuario con credenciales válidas puede agotar las plazas de ffmpeg o las conexiones del proveedor para el resto de la casa. En una casa de confianza es poco probable, pero la ruta es pública por el Caddy de `publico/`.",
+      "propuesta": "Tope por usuario (p. ej. 1 reducido y 2 diferidos por usuario) además del global, y un máximo de duración configurable para el reducido.",
+      "referencia": "PROPIO: criterio del revisor, análogo a R-52 (04-reglas.md §3.6)",
+      "decision_relacionada": null
+    },
+    {
+      "id": "PROPIO",
+      "severidad": "info",
+      "fichero": "/Users/jlopez/Proyectos/onda-hogar/server.py",
+      "linea": 1146,
+      "sintoma": "`_RECORD_LOCK` (1006) se mantiene durante todo el bloque 1146-1170, con 2 o 3 llamadas HTTP a Dispatcharr (`_recordings`, `_admin POST`, hasta 5 s cada una). Con Dispatcharr lento, todas las peticiones de grabar se serializan. Las ya cortadas por `request_deadline` (1399-1417) siguen sosteniendo el lock hasta que acabe su urlopen.",
+      "por_que": "Criterio propio del revisor, análogo a R-71 (no hacer I/O remota con un recurso exclusivo abierto): el lock evita crear dos grabaciones, pero lo paga con tiempo bloqueado. Cualquier fallo remoto prolongado frena a todos los usuarios que graban.",
+      "propuesta": "Mantenerlo mientras no haya otra forma de ser idempotente, pero acotar el tiempo (`upstream_timeout` menor en esas llamadas) o hacer que el lock sea por `(canal, inicio)`. Documentar la limitación con un `shortcut:`.",
+      "referencia": "PROPIO: criterio del revisor, análogo a R-71 (04-reglas.md §3.8)",
+      "decision_relacionada": null
+    }
+  ],
+  "bien": [
+    "R-52 timeouts: `urlopen(..., timeout=cfg.upstream_timeout)` en server.py:342, 374 y 1013, `-rw_timeout` en los ffmpeg (timeshift.py:212, reducido.py:29, grabaciones.py:204) y un plazo total por petición con `threading.Timer` en server.py:1399-1417 (el timeout de socket es por lectura). No hay reintentos automáticos sobre operaciones no idempotentes. `record` es idempotente por canal y hora de inicio (server.py:1150).",
+    "R-51 en la validación de credenciales: `check_credentials` (server.py:351-361) devuelve False solo para 401/404 y lanza `UpstreamError` para lo demás. `_as_user` (692-699) responde 502 sin gastar el intento (`limiter.undo`), no 401. Ese es el patrón copiable. `_player_api` (347) lanza solo `type(e).__name__` para no arrastrar la contraseña de la URL.",
+    "R-53 configuración y secretos: todo sale de `Config.from_env` (server.py:169-211), con validación temprana y `SystemExit` si DISPATCHARR_URL no es http(s) (173-174). Los compose usan `${DISPATCHARR_API_KEY:-}` (docker-compose.yml:30), sin ningún valor en el repo, y el esquema solo es http(s) para que urllib no abra file://.",
+    "Secretos en logs y respuestas: `_redact`/`_XC_SECRET` (1244-1251) tapan la contraseña del usuario y las URL Xtream en los informes. `_printable` (1254) impide inyectar líneas de log. El username y el device se validan (USER_RE, DEVICE_RE) antes de llegar al log. Las respuestas solo llevan códigos estables (`error: \"credenciales_invalidas\"`, etc.).",
+    "Rutas de ficheros con datos de la petición: todos los componentes pasan por regex o `int()` antes del `os.path.join` (server.py:1459 y 1474 con TOKEN_RE y SEGMENT_RE, 1500-1503 con REC_SEGMENT_RE; grabaciones.py:136-137 y 239 con `int()`; timeshift.py:151 con token hex generado en el servidor). `write_config` (organizador.py:69-73) escribe en un nombre fijo. No hay traversal posible.",
+    "Subprocesos de ffmpeg: argv como lista (sin shell), `-protocol_whitelist http,https,tcp,tls`, entorno reducido a PATH (timeshift.py:224, reducido.py:58, grabaciones.py:214), `stdin=DEVNULL`, `kill()`+`wait()` en el cierre (reducido.py:82-85, timeshift.py:85-91) y reinicios acotados (RESTARTS_MAX en timeshift.py:26 y 311).",
+    "Autenticación y autorización de las rutas que cambian estado: todas pasan por `_as_user` (credenciales XC contra Dispatcharr con límite de intentos y retardo igualado `fail_delay`, server.py:1736). Las de admin añaden https o red de casa, token ligado a usuario y aparato, y `is_admin` en cada petición (845-866), así que quitar el admin en Dispatcharr corta al instante. `record_delete` exige creador o admin (1190).",
+    "Exposición pública mínima: onda-home no publica puerto (docker-compose.yml:16-38); solo el proxy. publico/onda.caddy:13-23 limita lo público a `/onda/v1/*` y a una lista GET/HEAD de rutas Xtream, y responde 404 al resto, así que el panel de Dispatcharr no sale a internet. El Caddy reescribe `X-Forwarded-For` con `{client_ip}` y limita el cuerpo a 512 KB.",
+    "Límites y topes de recursos: ventana deslizante por clave con IPv6 por /64 (server.py:264-309), cupos por ruta mirados antes de leer el cuerpo (`gate`, 1720-1727), tope de conexiones global y por IP (1761-1783), `_read_body` con límite (1699-1709) y topes de disco para diferido y grabaciones.",
+    "Liveness sin dependencias externas: `/onda/v1/health` (server.py:1612-1614) no consulta Dispatcharr, y el HEALTHCHECK del Dockerfile:14 apunta ahí. Imagen con usuario 1000, `cap_drop: [ALL]` y `no-new-privileges` (docker-compose.yml:26-27).",
+    "organizador.py y reglas.py reciben `api` como callable en lugar de crear su propio cliente (server.py:1830 y 1850), y comparten una sola vía hacia Dispatcharr. Es la forma correcta; solo falta sacar esa vía a un módulo propio."
+  ],
+  "preguntas": [
+    "¿Las teles y móviles de casa llegan al Caddy con su IP real o con la del gateway de Docker? Si el puerto 9191 pasa por el userland proxy de Docker, `{client_ip}` puede ser 172.x y `admin.home()` (admin.py:19-34) daría true a cualquiera por http. Los límites por IP también compartirían cubo. Caddyfile:13-15 deja `trusted_proxies` comentado.",
+    "¿Es deliberado que stop y keep de una grabación (server.py:1205 y 1229) no exijan ser el creador? ¿Y que cualquier usuario cambie el origen favorito de toda la casa (source_favorite, 790)?",
+    "CORS `Access-Control-Allow-Origin: *` en todas las respuestas, también las de admin (server.py:84 y 1429), está justificado por la app de la tele en file://. No es un fallo (la autenticación va en el cuerpo, no en cookies), pero ¿hay forma de restringirlo a las rutas que la tele usa?",
+    "`GoodCredentials` guarda 300 s los pares usuario/contraseña ya aceptados (server.py:82 y 312-333). ¿Es aceptable que una contraseña cambiada o revocada en Dispatcharr siga valiendo hasta 5 minutos en timeshift, reducido y mando?",
+    "El proyecto no declara decisiones D-xx (`decisiones: {}`), así que los hallazgos de errores se contrastan con D-11 solo como referencia. ¿Quieres fijar una tabla de errores (códigos de `error` ya estables) en docs/api.md?"
+  ]
+}
