@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "nombre": "onda-hogar",
+  "descripcion": "Servidor de casa de Onda sobre Dispatcharr: canales, orígenes, grabaciones, diferido y mando. Entrada en server.py y slices en el paquete onda/.",
+  "lenguaje": "python",
+  "paqueteRaiz": "onda",
+  "arquitectura": "vertical-slice",
+  "convencion": "es",
+  "baseDeDatos": "ninguna",
+  "decisiones": {}
+}

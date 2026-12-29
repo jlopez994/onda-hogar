@@ -1,0 +1,6 @@
+# El estado y el detalle de cada revisión son de cada máquina: se versionan la ficha y el informe.
+verificacion.json
+tmp/
+estado.json
+feedback.md
+informes/*.json
