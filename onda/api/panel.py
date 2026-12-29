@@ -5,7 +5,7 @@ from collections.abc import Callable
 
 from onda.canales import clasificar, organizador
 from onda.comun import admin
-from onda.comun.acceso import RateLimiter, Rejected, as_user, parse_request
+from onda.comun.acceso import PasswordLimiter, RateLimiter, Rejected, as_user, parse_request
 from onda.comun.ajustes import Config
 from onda.comun.dispatcharr import UpstreamError, admin_call, users
 
@@ -20,7 +20,7 @@ def _body(raw: bytes) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _as_admin(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimiter | None, ip: str, raw: bytes, secure: bool,
+def _as_admin(cfg: Config, limiter: PasswordLimiter, admin_limiter: RateLimiter | None, ip: str, raw: bytes, secure: bool,
               adm: "admin.Tokens | None", act: Callable[[Config, str, str, dict], tuple], login: bool = False):
     """Las rutas de administración: solo por https o desde casa, con el usuario y contraseña XC de un admin de
     Dispatcharr y, salvo al entrar, un permiso de admin/login de ese usuario y aparato. `act(cfg, usuario, aparato, cuerpo)`."""
@@ -44,7 +44,7 @@ def _as_admin(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimiter | No
     return as_user(cfg, limiter, admin_limiter, ip, raw, wrapped)
 
 
-def admin_login(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimiter | None, ip: str, raw: bytes, secure: bool,
+def admin_login(cfg: Config, limiter: PasswordLimiter, admin_limiter: RateLimiter | None, ip: str, raw: bytes, secure: bool,
                 adm: "admin.Tokens | None") -> tuple[int, dict, str, str, str]:
     """Un permiso temporal para este aparato. El `pin` de las apps de antes se ignora."""
     def act(c: Config, user: str, device: str, data: dict) -> tuple[dict, str]:
@@ -52,7 +52,7 @@ def admin_login(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimiter | 
     return _as_admin(cfg, limiter, admin_limiter, ip, raw, secure, adm, act, login=True)
 
 
-def admin_organizer(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimiter | None, ip: str, raw: bytes, secure: bool,
+def admin_organizer(cfg: Config, limiter: PasswordLimiter, admin_limiter: RateLimiter | None, ip: str, raw: bytes, secure: bool,
                     adm: "admin.Tokens | None", org: "organizador.Organizer | None", off: str) -> tuple[int, dict, str, str, str]:
     """Estado del organizador y sus acciones: `run`, `enabled`, `preview`, `regroup`, `number_preview`, `number` y
     `number_undo` (docs/api.md)."""
@@ -88,7 +88,7 @@ def admin_organizer(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimite
     return _as_admin(cfg, limiter, admin_limiter, ip, raw, secure, adm, act)
 
 
-def admin_config(cfg: Config, limiter: RateLimiter, admin_limiter: RateLimiter | None, ip: str, raw: bytes, secure: bool,
+def admin_config(cfg: Config, limiter: PasswordLimiter, admin_limiter: RateLimiter | None, ip: str, raw: bytes, secure: bool,
                  adm: "admin.Tokens | None") -> tuple[int, dict, str, str, str]:
     """Lee o guarda (`config`) la configuración del organizador, con los grupos de los proveedores para elegir."""
     def act(c: Config, user: str, device: str, data: dict) -> tuple[dict, str]:

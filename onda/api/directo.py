@@ -4,7 +4,7 @@ import time
 import urllib.parse
 from collections.abc import Callable, Sequence
 
-from onda.comun.acceso import GoodCredentials, RateLimiter, Rejected, as_user, asks_audios, parse_timeshift, url_credentials
+from onda.comun.acceso import GoodCredentials, PasswordLimiter, RateLimiter, Rejected, as_user, asks_audios, parse_timeshift, url_credentials
 from onda.comun.ajustes import Config
 from onda.comun.dispatcharr import UpstreamError, admin_call, num, parallel, user_id, user_ids
 from onda.video import timeshift
@@ -165,7 +165,7 @@ def watched_uuid(cfg: Config, username: str, channel: int, others: Sequence[str]
 
 
 def now(
-    cfg: Config, limiter: RateLimiter, side_limiter: RateLimiter | None, ip: str, raw: bytes, tv_users: Callable[[], set[str]] = set,
+    cfg: Config, limiter: PasswordLimiter, side_limiter: RateLimiter | None, ip: str, raw: bytes, tv_users: Callable[[], set[str]] = set,
 ) -> tuple[int, dict, str, str, str]:
     deadline = time.monotonic() + cfg.request_deadline - 1
 
@@ -176,7 +176,7 @@ def now(
     return as_user(cfg, limiter, side_limiter, ip, raw, act)
 
 
-def release(cfg: Config, limiter: RateLimiter, release_limiter: RateLimiter, ip: str, raw: bytes) -> tuple[int, dict, str, str, str]:
+def release(cfg: Config, limiter: PasswordLimiter, release_limiter: RateLimiter, ip: str, raw: bytes) -> tuple[int, dict, str, str, str]:
     """Un fallo de contraseña cuenta en el límite de contraseñas: release no abre otra vía para adivinarla."""
     def act(c: Config, user: str) -> tuple[dict, str]:
         n = release_hls(c, user)
@@ -185,7 +185,7 @@ def release(cfg: Config, limiter: RateLimiter, release_limiter: RateLimiter, ip:
 
 
 def timeshift_open(
-    cfg: Config, limiter: RateLimiter, good: GoodCredentials, sessions: "timeshift.Sessions", ip: str, parts: list[str], query: str,
+    cfg: Config, limiter: PasswordLimiter, good: GoodCredentials, sessions: "timeshift.Sessions", ip: str, parts: list[str], query: str,
 ) -> tuple[int, dict, str, str, str]:
     """Abre o reutiliza la sesión de diferido; un 302 lleva la lista en payload["location"]."""
     parsed = parse_timeshift(parts, query)

@@ -10,7 +10,7 @@ import urllib.error
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
-from onda.comun.acceso import GoodCredentials, RateLimiter, Rejected, as_user, asks_audios, ids_of, is_admin, parse_timeshift, printable, url_credentials
+from onda.comun.acceso import GoodCredentials, PasswordLimiter, RateLimiter, Rejected, as_user, asks_audios, ids_of, is_admin, parse_timeshift, printable, url_credentials
 from onda.comun.ajustes import Config
 from onda.comun.dispatcharr import UpstreamError, admin_bytes, admin_call, num, player_api
 from onda.video import creadores, grabaciones, reglas, timeshift
@@ -92,7 +92,7 @@ def _with_can_delete(cfg: Config, user: str, creators: "creadores.Creators", fou
     return [{**r, "canDelete": _can_delete(creators, user, r["id"], admin_)} for r in found]
 
 
-def recordings(cfg: Config, limiter: RateLimiter, recordings_limiter: RateLimiter, ip: str, raw: bytes, cache: "grabaciones.Cache",
+def recordings(cfg: Config, limiter: PasswordLimiter, recordings_limiter: RateLimiter, ip: str, raw: bytes, cache: "grabaciones.Cache",
                auto: "reglas.Auto", creators: "creadores.Creators"):
     def act(c: Config, user: str) -> tuple[dict, str]:
         kept = auto.kept()
@@ -130,7 +130,7 @@ def _live_name(cfg: Config, username: str, password: str, channel: int) -> str |
     return next((str(x.get("name") or "") for x in streams if isinstance(x, dict) and str(x.get("stream_id")) == str(channel)), None)
 
 
-def record(cfg: Config, limiter: RateLimiter, record_limiter: RateLimiter, ip: str, raw: bytes, auto: "reglas.Auto",
+def record(cfg: Config, limiter: PasswordLimiter, record_limiter: RateLimiter, ip: str, raw: bytes, auto: "reglas.Auto",
            creators: "creadores.Creators"):
     """Programa (o empieza ya) la grabación de un programa; idempotente por canal y hora de inicio. Apunta quién la
     programó, con un tope de pendientes por usuario."""
@@ -194,7 +194,7 @@ def record(cfg: Config, limiter: RateLimiter, record_limiter: RateLimiter, ip: s
     return status, payload, f"{result} canal={parsed[0] if parsed else '-'}", user, device
 
 
-def record_delete(cfg: Config, limiter: RateLimiter, record_limiter: RateLimiter, ip: str, raw: bytes, cache: "grabaciones.Cache",
+def record_delete(cfg: Config, limiter: PasswordLimiter, record_limiter: RateLimiter, ip: str, raw: bytes, cache: "grabaciones.Cache",
                   creators: "creadores.Creators"):
     """Borra registro y fichero; si está grabando, Dispatcharr la para antes. Solo quien la programó o un admin."""
     (rid,) = ids_of(raw, "id")
@@ -220,7 +220,7 @@ def record_delete(cfg: Config, limiter: RateLimiter, record_limiter: RateLimiter
     return status, payload, f"{result} id={rid or '-'}", user, device
 
 
-def record_stop(cfg: Config, limiter: RateLimiter, record_limiter: RateLimiter, ip: str, raw: bytes):
+def record_stop(cfg: Config, limiter: PasswordLimiter, record_limiter: RateLimiter, ip: str, raw: bytes):
     """Para una grabación en curso y se queda con lo grabado (Dispatcharr lo pasa a .mkv)."""
     (rid,) = ids_of(raw, "id")
 
@@ -244,7 +244,7 @@ def record_stop(cfg: Config, limiter: RateLimiter, record_limiter: RateLimiter, 
     return status, payload, f"{result} id={rid or '-'}", user, device
 
 
-def record_keep(cfg: Config, limiter: RateLimiter, record_limiter: RateLimiter, ip: str, raw: bytes, auto: "reglas.Auto"):
+def record_keep(cfg: Config, limiter: PasswordLimiter, record_limiter: RateLimiter, ip: str, raw: bytes, auto: "reglas.Auto"):
     """Conserva una grabación que se iba a borrar sola (reglas.Auto.temp). En cualquier estado."""
     (rid,) = ids_of(raw, "id")
 
@@ -259,7 +259,7 @@ def record_keep(cfg: Config, limiter: RateLimiter, record_limiter: RateLimiter, 
 
 
 def recording_open(
-    cfg: Config, limiter: RateLimiter, good: GoodCredentials, cache: "grabaciones.Cache", ip: str, parts: list[str], query: str,
+    cfg: Config, limiter: PasswordLimiter, good: GoodCredentials, cache: "grabaciones.Cache", ip: str, parts: list[str], query: str,
 ) -> tuple[int, dict, str, str, str]:
     """Token para ver una grabación; un 302 lleva la lista en payload["location"]. Las terminadas se empiezan a trocear ya."""
     parsed = parse_timeshift(parts, query)
