@@ -11,6 +11,8 @@ class Config:
     version: str = "dev"
     port: int = 8080
     rate_max: int = 5
+    # Por cuenta, sumando todas las IP desde las que aún no ha entrado.
+    rate_user_max: int = 10
     rate_window: float = 60.0
     # Los fallos de credenciales tardan al menos esto: iguala usuario inexistente y contraseña mala.
     fail_delay: float = 1.0
@@ -88,6 +90,7 @@ class Config:
             version=env.get("ONDA_VERSION") or cls.version,
             port=_int(env, "PORT", cls.port),
             rate_max=_int(env, "RATE_MAX", cls.rate_max),
+            rate_user_max=_int(env, "RATE_USER_MAX", cls.rate_user_max),
             rate_window=_float(env, "RATE_WINDOW", cls.rate_window),
             fail_delay=_float(env, "FAIL_DELAY", cls.fail_delay),
             upstream_timeout=_float(env, "UPSTREAM_TIMEOUT", cls.upstream_timeout),

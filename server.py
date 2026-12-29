@@ -37,7 +37,7 @@ from onda.api.remoto import remote
 from onda.canales import organizador
 from onda.comun import admin
 from onda.comun.acceso import (
-    GOOD_CREDENTIALS_TTL, STREAM_RE, GoodCredentials, RateLimiter, as_user, asks_audios, audio_asked, parse_reduced, rate_key, url_credentials,
+    GOOD_CREDENTIALS_TTL, STREAM_RE, GoodCredentials, PasswordLimiter, RateLimiter, as_user, asks_audios, audio_asked, parse_reduced, rate_key, url_credentials,
 )
 from onda.comun.ajustes import Config
 from onda.comun.dispatcharr import UpstreamError, admin_bytes, admin_call, num
@@ -518,11 +518,11 @@ class Server(ThreadingHTTPServer):
         super().server_close()
 
 
-def make_server(cfg: Config, host: str = "0.0.0.0", limiter: RateLimiter | None = None,
+def make_server(cfg: Config, host: str = "0.0.0.0", limiter: PasswordLimiter | None = None,
                 extension: Extension | None = None) -> Server:
     server = Server((host, cfg.port), Handler, cfg.max_connections, cfg.max_connections_per_ip)
     server.cfg = cfg
-    server.limiter = limiter or RateLimiter(cfg.rate_max, cfg.rate_window)
+    server.limiter = limiter or PasswordLimiter(cfg.rate_max, cfg.rate_user_max, cfg.rate_window)
     server.release_limiter = RateLimiter(cfg.release_max, cfg.rate_window)
     server.now_limiter = RateLimiter(cfg.now_max, cfg.rate_window)
     server.report_limiter = RateLimiter(cfg.report_max, cfg.rate_window)

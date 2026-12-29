@@ -10,9 +10,11 @@ Dispatcharr: el proxy (`Caddyfile`) manda `/onda/v1/*` a este servicio y lo dem�
   URL de reproducción. Este servicio los valida contra `player_api.php` de Dispatcharr y no guarda nada.
 - Los extras (diferido, grabaciones, origen, release) necesitan `DISPATCHARR_API_KEY`: sin ella responden
   `503 {"error":"no_configurado"}` (salvo `report` y el mando).
-- Las URL de reproducción repiten las credenciales en cada refresco: una vez aceptadas se recuerdan 5 min (solo su hash).
-- Límite por IP (una IPv6 cuenta por su `/64`): 5 intentos de contraseña por minuto (`RATE_MAX`); cada ruta tiene
-  además su cupo. Pasarse da `429 {"error":"demasiados_intentos"}` con `Retry-After`. En `now`, `report` y las de
+- Las URL de reproducción repiten las credenciales en cada refresco: una vez aceptadas se recuerdan 5 min para
+  esa IP (solo su hash).
+- Límite por IP (una IPv6 cuenta por su `/64`): 5 intentos de contraseña por minuto (`RATE_MAX`). Cada cuenta
+  admite además 10 por minuto entre todas las IP (`RATE_USER_MAX`), sin contar aquellas desde las que ya entró. Cada
+  ruta tiene además su cupo. Pasarse da `429 {"error":"demasiados_intentos"}` con `Retry-After`. En `now`, `report` y las de
   administración (y en `cortes`) el cupo se mira antes de leer el cuerpo.
 - Como mucho 16 peticiones a la vez por IP (`MAX_CONNECTIONS_PER_IP`) y 64 en total (`MAX_CONNECTIONS`); pasarse da
   `429 {"error":"demasiadas_conexiones"}` con `Retry-After: 5`. Cada petición tiene 15 s en total (`REQUEST_DEADLINE`,
